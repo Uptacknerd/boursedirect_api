@@ -2,11 +2,30 @@
 
 import asyncio
 import json
+import re
+from dataclasses import dataclass
 from http.cookiejar import Cookie
 from typing import Optional
 
 import httpx
 import keyring
+
+
+@dataclass
+class Portfolio:
+    """A single portfolio (account) on Bourse Direct."""
+
+    id: str
+    """Portfolio identifier, e.g. ``508TI00000000000EUR``."""
+
+    account_type: str
+    """Account type: ``PEA``, ``CTO``, …"""
+
+    label: str
+    """Account holder label, e.g. ``MR DOE John``."""
+
+    asset_count: int
+    """Number of assets held (0 when empty)."""
 
 
 class BourseDirectClient:
@@ -302,3 +321,47 @@ class BourseDirectClient:
     @property
     def authenticated(self) -> bool:
         return self._authenticated
+
+    async def list_portfolios(self) -> list[Portfolio]:
+        """Return the list of portfolios (accounts) for the current session.
+
+        The endpoint renders an HTML page with portfolio cards. This method
+        fetches the page and parses the card elements to extract portfolio
+        information.
+        """
+        url = f"{self.BASE_URL}/fr/mon-compte/portefeuilles"
+        await asyncio.sleep(1.0)
+        resp = await self.session.get(url, headers={"Accept": "text/html"})
+        resp.raise_for_status()
+        html = resp.text
+
+        portfolios: list[Portfolio] = []
+        # Find each card by data-id, then extract fields within that card
+        card_id_re = re.compile(r'data-id="([^"]+)"')
+        for m in card_id_re.finditer(html):
+            portfolio_id = m.group(1)
+            # Slice from this match to the next card-id (or end)
+            end = card_id_re.search(html, m.end()).start() if card_id_re.search(html, m.end()) else len(html)
+            card_block = html[m.start():end]
+
+            account_type_m = re.search(
+                r'data-testid="card-type-\d+"[^>]*>\s*([^<]+)', card_block
+            )
+            label_m = re.search(
+                r'data-testid="card-label-\d+"[^>]*>\s*([^<]+)', card_block
+            )
+            asset_m = re.search(r"(\d+)\s+actif", card_block)
+
+            if not account_type_m or not label_m:
+                continue
+
+            asset_count = int(asset_m.group(1)) if asset_m else 0
+            portfolios.append(
+                Portfolio(
+                    id=portfolio_id,
+                    account_type=account_type_m.group(1).strip(),
+                    label=label_m.group(1).strip(),
+                    asset_count=asset_count,
+                )
+            )
+        return portfolios

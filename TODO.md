@@ -17,7 +17,7 @@
 
 ### In progress
 
-- [ ] Discover portfolio/account endpoints (use browser to inspect network traffic)
+- [ ] Discover portfolio/account endpoints (use browser to inspect network traffic; endpoint remains unverified)
 
 ### Backlog
 
@@ -45,4 +45,5 @@
 
 - Auth endpoints discovered from `/apps/auth/production/auth.js` (React bundle)
 - Portfolio endpoints likely under `/hub/` prefix — verify with browser inspection
+- The shared portfolio page rendered, but the browser network bridge had no captured requests and reported no attached page; one resource showed HTTP 429. Do not reload or retry. Resume only with network capture attached before a normal browser navigation, and stop if blocking recurs.
 - The site uses AtInternet for analytics (may need to handle consent cookies)

@@ -7,7 +7,7 @@ import httpx
 import keyring
 import pytest
 
-from boursedirect_api.client import BourseDirectClient
+from boursedirect_api.client import BourseDirectClient, Portfolio
 
 
 def mock_response(data):
@@ -379,3 +379,103 @@ class TestFullLoginFlow:
 
         assert result["status"] == "authenticated"
         assert client.authenticated
+
+
+class TestListPortfolios:
+    """Test portfolio listing endpoint."""
+
+    _sample_html = """
+    <div id="cards-container">
+      <div class="AccountCardSelector-module_card_Zt5-8 card"
+           data-card="0"
+           data-id="508TI00000000000EUR"
+           data-testid="card-0">
+        <span class="AccountCardSelector-module_assetNb_dr-TI">20 actifs</span>
+        <span class="AccountCardSelector-module_accountType_4Vqxw"
+              data-testid="card-type-0">PEA</span>
+        <span class="AccountCardSelector-module_numbers_SY8Ef card-numbers"
+              data-testid="card-numbers-0">508TI00000000000EUR</span>
+        <span class="AccountCardSelector-module_accountLabel_n7GNk"
+              data-testid="card-label-0">MR DUPONT Jean</span>
+      </div>
+      <div class="AccountCardSelector-module_card_Zt5-8 card"
+           data-card="1"
+           data-id="508TI00000000001EUR"
+           data-testid="card-1">
+        <span class="AccountCardSelector-module_assetNb_dr-TI">0 actifs</span>
+        <span class="AccountCardSelector-module_accountType_4Vqxw"
+              data-testid="card-type-1">CTO</span>
+        <span class="AccountCardSelector-module_numbers_SY8Ef card-numbers"
+              data-testid="card-numbers-1">508TI00000000001EUR</span>
+        <span class="AccountCardSelector-module_accountLabel_n7GNk"
+              data-testid="card-label-1">MR DUPONT Jean</span>
+      </div>
+    </div>
+    """
+
+    @pytest.mark.asyncio
+    async def test_list_portfolios_parses_cards(self):
+        client = BourseDirectClient()
+        response = MagicMock()
+        response.text = self._sample_html
+        response.raise_for_status = MagicMock()
+
+        with patch("boursedirect_api.client.asyncio.sleep", new_callable=AsyncMock):
+            with patch.object(
+                client.session, "get", new_callable=AsyncMock, return_value=response
+            ) as mock_get:
+                portfolios = await client.list_portfolios()
+
+        assert len(portfolios) == 2
+        assert portfolios[0].id == "508TI00000000000EUR"
+        assert portfolios[0].account_type == "PEA"
+        assert portfolios[0].label == "MR DUPONT Jean"
+        assert portfolios[0].asset_count == 20
+        assert portfolios[1].id == "508TI00000000001EUR"
+        assert portfolios[1].account_type == "CTO"
+        assert portfolios[1].asset_count == 0
+        assert "/fr/mon-compte/portefeuilles" in mock_get.call_args.args[0]
+
+    @pytest.mark.asyncio
+    async def test_list_portfolios_empty_page(self):
+        client = BourseDirectClient()
+        response = MagicMock()
+        response.text = "<html><body>No portfolios</body></html>"
+        response.raise_for_status = MagicMock()
+
+        with patch("boursedirect_api.client.asyncio.sleep", new_callable=AsyncMock):
+            with patch.object(
+                client.session, "get", new_callable=AsyncMock, return_value=response
+            ):
+                portfolios = await client.list_portfolios()
+
+        assert portfolios == []
+
+    @pytest.mark.asyncio
+    async def test_list_portfolios_raises_on_error(self):
+        client = BourseDirectClient()
+
+        with patch("boursedirect_api.client.asyncio.sleep", new_callable=AsyncMock):
+            with patch.object(
+                client.session,
+                "get",
+                new_callable=AsyncMock,
+                side_effect=httpx.HTTPStatusError(
+                    "Forbidden", request=MagicMock(), response=MagicMock(status_code=403)
+                ),
+            ):
+                with pytest.raises(httpx.HTTPStatusError):
+                    await client.list_portfolios()
+
+    @pytest.mark.asyncio
+    async def test_portfolio_dataclass(self):
+        p = Portfolio(
+            id="508TI00000000000EUR",
+            account_type="PEA",
+            label="MR DUPONT Jean",
+            asset_count=20,
+        )
+        assert p.id == "508TI00000000000EUR"
+        assert p.account_type == "PEA"
+        assert p.label == "MR DUPONT Jean"
+        assert p.asset_count == 20
