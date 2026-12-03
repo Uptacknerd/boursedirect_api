@@ -128,6 +128,8 @@ boursedirect_api/
 ```bash
 pip install -e ".[test]"
 pytest
+python -m pip install ruff
+ruff check src tests
 ```
 
 ## Anti-Detection Measures
