@@ -11,6 +11,8 @@ close it with `async with BourseDirectClient() as client` or
 The site uses a cookie-based session rather than exposing an explicit session
 token. The client stores its Bourse Direct session cookies in the system
 credential store via Python `keyring` after login or successful 2FA validation.
+It requires the `BDSESSION` cookie to be present and reports an error if the
+cookie or keyring persistence is unavailable.
 Use `restore_session(username)` to load them and `verify_session()` to check
 that the restored session is still valid. `logout()` removes the saved entry.
 
@@ -26,18 +28,65 @@ Body: {username, password, branding, redirect}
 - `username`: email or account identifier (trimmed client-side)
 - `password`: plain text password
 - `branding`: one of `"boursedirect"`, `"ginkgo"`, `"epargne"`, `"assurance"`
-- `redirect`: URL to redirect after successful login (default `/fr/actualites`)
+- `redirect`: URL to redirect after successful login. Mirrors the browser's
+  `?redirect=` query parameter and is sent as `null` when absent (the default).
 
-Returns session data. If 2FA is enabled on the account, the response indicates a 2FA challenge is required.
+Returns session data on success (HTTP 200). If 2FA is enabled on the
+account, the server can return **HTTP 403** with a JSON body such as
+`{"error":"2FA required","redirect":null,"sensitive":false}`. The client
+accepts this as a 2FA challenge only when the JSON `error` field contains
+`2FA required` (case-insensitive); other 403 responses raise an HTTP error.
+The client adds `two_factor_required: true` to this challenge response. It
+indicates that the user should proceed to 2FA validation, not that
+authentication has completed.
+
+**Prerequisite — load the login page first.** The server sets the
+`BDSESSION` cookie (plus WAF fingerprint cookies, e.g. `TS01e0816e` /
+`TSc774ec57027` from the F5 BIG-IP ASM layer) when the login page
+`GET /fr/login` is fetched. The `/hub/auth/login` POST is refused with
+`403 Forbidden` when those cookies are missing. The client therefore
+performs a `GET /fr/login` before every login POST, exactly like a
+browser that navigates to the page before submitting the form.
+
+The request must match the browser's shape to be accepted. A captured browser
+request sends:
+
+```
+POST /hub/auth/login
+Content-Type: application/json
+Accept: application/json, text/plain, */*
+Accept-Language: fr-FR,fr;q=0.9
+Origin: https://www.boursedirect.fr
+Referer: https://www.boursedirect.fr/fr/login
+Body: {"username": "...", "password": "...", "branding": "boursedirect", "redirect": null}
+```
 
 ### Login with 2FA
+
+After a `2FA required` response from `/login`, discover the account's enabled
+methods and configuration:
+
+```
+GET /hub/auth/two-factor/login/active-systems/{branding}
+GET /hub/auth/two-factor/login/state/{branding}
+```
+
+The active-systems response lists available methods and whether each is
+enabled. Continue only when the state is `ACTIVATED` and an enabled method is
+available. For SMS, send an OTP before asking the user for the code.
+
+Validate the code with the corresponding endpoint below, then submit the
+credentials again to finish login:
 
 ```
 POST /hub/auth/login-2fa
 Body: {username, password, branding, redirect}
 ```
 
-Same body as standard login, but explicitly triggers the 2FA flow. Returns a 2FA challenge.
+The request uses the same credential body as standard login (`redirect`
+defaults to `null`). The 2FA code is submitted separately to the code
+validation endpoint. A successful response is `{"success":true,"redirect":"..."}`;
+the client saves the session only after this final login succeeds.
 
 ### TOTP Validation (Authenticator App)
 
@@ -49,7 +98,8 @@ Body: {code, branding, trusted_device}
 - `code`: 6-digit TOTP code from authenticator app
 - `trusted_device`: boolean, whether to remember this device
 
-Completes 2FA authentication. Sets session cookies on success.
+Validates the authenticator code. Then POST the credentials to
+`/hub/auth/login-2fa` to complete login and save the authenticated session.
 
 ### OTP Generation (Email/SMS)
 
@@ -70,7 +120,18 @@ Body: {code, branding, trusted_device}
 - `code`: OTP code received via email/SMS
 - `trusted_device`: boolean, whether to remember this device
 
-Completes 2FA authentication.
+Validates the one-time code. Then POST the credentials to
+`/hub/auth/login-2fa` to complete login and save the authenticated session.
+
+### Active 2FA Systems
+
+```
+GET /hub/auth/two-factor/login/active-systems/{branding}
+```
+
+Returns the account's configured 2FA systems, each system's type and enabled
+state, plus device trust information. Contact details may also be included.
+Use only enabled systems when offering a method to the user.
 
 ### 2FA State
 
@@ -78,7 +139,8 @@ Completes 2FA authentication.
 GET /hub/auth/two-factor/login/state/{branding}
 ```
 
-Returns current 2FA configuration for the account (e.g., whether TOTP is enabled).
+Returns current 2FA configuration for the account, including whether it is
+`ACTIVATED`.
 
 ## Session Management
 
@@ -271,5 +333,18 @@ Returns intraday instrument data for the portfolio holdings.
 - **Auth bundle**: `/apps/auth/production/auth.js` — React SPA containing all auth logic
 - **Portfolio bundle**: `/apps/portfolio/production/portfolio.js` — React SPA for portfolio management
 - **Rate limiting**: The server may block aggressive requests. Always use delays between requests.
-- **User-Agent**: Required. Requests without a browser-like User-Agent receive 403 Forbidden.
-- **Headers**: Include `Accept: application/json`, `Origin`, `Referer` to mimic browser behavior.
+- **WAF**: The site sits behind a WAF (F5 BIG-IP ASM fingerprint cookies
+  `TS01e0816e` / `TSc774ec57027` are set on page loads). The `BDSESSION`
+  cookie set by `GET /fr/login` is required for the login POST.
+- **User-Agent**: Send a realistic browser User-Agent. This alone does not
+  guarantee that a direct API request will be accepted.
+- **Headers**: Include `Accept: application/json, text/plain, */*`,
+  `Accept-Language: fr-FR,fr;q=0.9`, `Priority: u=1, i`, `Origin`, and
+  `Referer` to mimic browser behavior.
+- **403 responses**: `/hub/auth/login` may return HTTP 403 for a 2FA
+  challenge. The client treats it as a challenge only when the JSON `error`
+  field contains `2FA required` (case-insensitive); any other 403 response is
+  raised as an HTTP error. If a non-challenge 403 persists after loading the
+  login page, stop repeated CLI attempts and use the official website or
+  contact Bourse Direct support. Do not try to evade the refusal with proxy
+  rotation or header/fingerprint spoofing.

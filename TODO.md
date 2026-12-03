@@ -4,7 +4,8 @@
 
 - [x] Discover auth API endpoints from `auth.js` bundle
 - [x] Implement `BourseDirectClient` with login flow
-- [x] Support 2FA (TOTP and OTP validation)
+- [x] Support active 2FA method discovery, TOTP/OTP validation, and final login
+- [x] Add interactive CLI prompts for login, password, and required 2FA
 - [x] Add session management (verify, list, delete, logout)
 - [x] Persist and restore Bourse Direct session cookies using the system keyring
 
@@ -29,7 +30,8 @@
 ## Security and request handling
 
 - [ ] Handle CSRF tokens if required by non-auth endpoints
-- [ ] Add retry logic with exponential backoff
+- [x] Treat only 403 login responses whose JSON error contains `2FA required`
+  as a challenge
 
 ## Errors and resilience
 
@@ -46,4 +48,8 @@
 - Auth endpoints discovered from `/apps/auth/production/auth.js` (React bundle)
 - Portfolio endpoints likely under `/hub/` prefix — verify with browser inspection
 - The shared portfolio page rendered, but the browser network bridge had no captured requests and reported no attached page; one resource showed HTTP 429. Do not reload or retry. Resume only with network capture attached before a normal browser navigation, and stop if blocking recurs.
+- A captured login HAR showed HTTP 403 with JSON `error: "2FA required"` for an account requiring 2FA. Do not accept other 403 response bodies as a challenge; stop instead of retrying or evading the refusal.
+- The verified 2FA login flow is: initial `/login`, GET active systems, GET 2FA state, validate the selected code, then POST credentials to `/login-2fa`.
+- A captured browser login request shows the body uses `redirect: null` (not an empty string or a hardcoded path) and headers `Accept-Language: fr-FR,fr;q=0.9` + `Priority: u=1, i`. The client now matches this shape.
+- `GET /fr/login` sets `BDSESSION` (plus F5 BIG-IP ASM WAF cookies `TS01e0816e`/`TSc774ec57027`). The login POST loads this page first to collect cookies. Missing cookies may cause a 403, while a JSON `error` containing `2FA required` is a valid 2FA challenge; distinguish them by the response body.
 - The site uses AtInternet for analytics (may need to handle consent cookies)

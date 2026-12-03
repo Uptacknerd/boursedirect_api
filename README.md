@@ -21,15 +21,36 @@ from boursedirect_api import BourseDirectClient
 
 async def main():
     async with BourseDirectClient() as client:
-        # Login with 2FA enabled account
-        await client.login_with_2fa("username", "password")
+        username = "username"
+        password = "password"
+        result = await client.login(username, password)
 
-        # Complete 2FA with TOTP (authenticator app)
-        await client.validate_totp("123456")
+        if result.get("two_factor_required"):
+            systems = await client.get_2fa_active_systems()
+            state = await client.get_2fa_state()
+            if state.get("state") != "ACTIVATED":
+                raise RuntimeError("2FA is not activated")
 
-        # Or use OTP sent via email/SMS
-        # await client.generate_otp()
-        # await client.validate_otp("654321")
+            enabled = [
+                system["type"]
+                for system in systems["systems"]
+                if system.get("enabled") is True
+            ]
+            if "totp" in enabled:
+                method = "totp"
+            elif "sms" in enabled:
+                method = "sms"
+            else:
+                raise RuntimeError("No supported 2FA method is enabled")
+            if method == "sms":
+                await client.generate_otp()
+                code = input("SMS code: ")
+            else:
+                code = input("Authenticator code: ")
+
+            result = await client.login_with_2fa(
+                username, password, code, method=method
+            )
 
         # Access authenticated endpoints
         sessions = await client.get_sessions()
@@ -45,17 +66,24 @@ including `logout()`, are coroutines and must be awaited.
 ### Saving and Restoring Sessions
 
 The website maintains authentication in cookies rather than returning an
-explicit session token. After login or successful 2FA validation, the client
-saves Bourse Direct cookies to the system credential store through Python
-`keyring`; passwords are not stored.
+explicit session token. The client saves Bourse Direct cookies to the system
+credential store through Python `keyring` after the final login response
+confirms success; passwords are not stored. Saving requires the `BDSESSION`
+cookie and a working keyring backend; the client reports an error rather than
+claiming success if persistence fails.
 
 ```python
 async with BourseDirectClient() as client:
     if await client.restore_session("username"):
         await client.verify_session()
     else:
-        await client.login_with_2fa("username", "password")
-        await client.validate_totp("123456")
+        result = await client.login("username", "password")
+        if result.get("two_factor_required"):
+            await client.get_2fa_active_systems()
+            await client.get_2fa_state()
+            await client.login_with_2fa(
+                "username", "password", "123456", method="totp"
+            )
 ```
 
 `restore_session()` loads cookies locally and returns `False` when none are
