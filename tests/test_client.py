@@ -53,7 +53,7 @@ class TestLogin:
         )
         response = mock_response({"status": "ok"})
 
-        with patch("boursedirect_api.client.asyncio.sleep", new_callable=AsyncMock):
+        with patch("asyncio.sleep", new_callable=AsyncMock):
             with patch.object(
                 client.session, "get", new_callable=AsyncMock, return_value=mock_response("")
             ) as mock_get:
@@ -81,7 +81,7 @@ class TestLogin:
         )
         response = mock_response({"status": "ok"})
 
-        with patch("boursedirect_api.client.asyncio.sleep", new_callable=AsyncMock):
+        with patch("asyncio.sleep", new_callable=AsyncMock):
             with patch.object(
                 client.session, "get", new_callable=AsyncMock, return_value=mock_response("")
             ):
@@ -100,7 +100,7 @@ class TestLogin:
             {"two_factor_required": True, "method": "totp"}
         )
 
-        with patch("boursedirect_api.client.asyncio.sleep", new_callable=AsyncMock):
+        with patch("asyncio.sleep", new_callable=AsyncMock):
             with patch.object(
                 client.session, "get", new_callable=AsyncMock, return_value=mock_response("")
             ):
@@ -129,7 +129,7 @@ class TestLogin:
             ),
         )
 
-        with patch("boursedirect_api.client.asyncio.sleep", new_callable=AsyncMock):
+        with patch("asyncio.sleep", new_callable=AsyncMock):
             with patch.object(
                 client.session, "get", new_callable=AsyncMock, return_value=mock_response("")
             ):
@@ -154,7 +154,7 @@ class TestLogin:
             ),
         )
 
-        with patch("boursedirect_api.client.asyncio.sleep", new_callable=AsyncMock):
+        with patch("asyncio.sleep", new_callable=AsyncMock):
             with patch.object(
                 client.session, "get", new_callable=AsyncMock, return_value=mock_response("")
             ):
@@ -172,7 +172,7 @@ class TestLogin:
         )
         response = mock_response({"status": "ok"})
 
-        with patch("boursedirect_api.client.asyncio.sleep", new_callable=AsyncMock):
+        with patch("asyncio.sleep", new_callable=AsyncMock):
             with patch.object(
                 client.session, "get", new_callable=AsyncMock, return_value=mock_response("")
             ):
@@ -206,7 +206,7 @@ class TestLogin:
         )
         response = mock_response({"success": False})
 
-        with patch("boursedirect_api.client.asyncio.sleep", new_callable=AsyncMock):
+        with patch("asyncio.sleep", new_callable=AsyncMock):
             with patch.object(
                 client.session, "get", new_callable=AsyncMock, return_value=mock_response("")
             ):
@@ -225,7 +225,7 @@ class TestLogin:
         client = BourseDirectClient()
         response = mock_response({"status": "ok"})
 
-        with patch("boursedirect_api.client.asyncio.sleep", new_callable=AsyncMock):
+        with patch("asyncio.sleep", new_callable=AsyncMock):
             with patch.object(
                 client.session, "get", new_callable=AsyncMock, return_value=mock_response("")
             ):
@@ -247,7 +247,7 @@ class TestLogin:
         )
         response = mock_response({"status": "ok"})
 
-        with patch("boursedirect_api.client.asyncio.sleep", new_callable=AsyncMock):
+        with patch("asyncio.sleep", new_callable=AsyncMock):
             with patch.object(
                 client.session, "get", new_callable=AsyncMock, return_value=mock_response("")
             ):
@@ -280,7 +280,7 @@ class TestLoginWith2FA:
             }
         )
 
-        with patch("boursedirect_api.client.asyncio.sleep", new_callable=AsyncMock):
+        with patch("asyncio.sleep", new_callable=AsyncMock):
             with patch.object(
                 client.session, "get", new_callable=AsyncMock, return_value=response
             ) as mock_get:
@@ -318,7 +318,7 @@ class TestLoginWith2FA:
             {"success": True, "redirect": "/fr/page/inventaire"}
         )
 
-        with patch("boursedirect_api.client.asyncio.sleep", new_callable=AsyncMock):
+        with patch("asyncio.sleep", new_callable=AsyncMock):
             with patch.object(
                 client.session,
                 "get",
@@ -398,7 +398,7 @@ class TestLoginWith2FA:
             mock_response({"success": True, "redirect": "/fr/page/inventaire"}),
         ]
 
-        with patch("boursedirect_api.client.asyncio.sleep", new_callable=AsyncMock):
+        with patch("asyncio.sleep", new_callable=AsyncMock):
             with patch.object(
                 client.session, "get", new_callable=AsyncMock, return_value=mock_response("")
             ):
@@ -443,7 +443,7 @@ class TestLoginWith2FA:
             mock_response({"success": False}),
         ]
 
-        with patch("boursedirect_api.client.asyncio.sleep", new_callable=AsyncMock):
+        with patch("asyncio.sleep", new_callable=AsyncMock):
             with patch.object(
                 client.session, "get", new_callable=AsyncMock, return_value=mock_response("")
             ):
@@ -463,7 +463,7 @@ class TestLoginWith2FA:
         client = BourseDirectClient()
         response = mock_response({"status": "authenticated"})
 
-        with patch("boursedirect_api.client.asyncio.sleep", new_callable=AsyncMock):
+        with patch("asyncio.sleep", new_callable=AsyncMock):
             with patch.object(
                 client.session, "post", new_callable=AsyncMock, return_value=response
             ) as mock_post:
@@ -479,7 +479,7 @@ class TestLoginWith2FA:
         client = BourseDirectClient()
         response = mock_response({"status": "authenticated"})
 
-        with patch("boursedirect_api.client.asyncio.sleep", new_callable=AsyncMock):
+        with patch("asyncio.sleep", new_callable=AsyncMock):
             with patch.object(
                 client.session, "post", new_callable=AsyncMock, return_value=response
             ) as mock_post:
@@ -505,7 +505,7 @@ class TestLoginWith2FA:
         validation_response = mock_response({"success": True})
         login_response = mock_response({"success": True})
 
-        with patch("boursedirect_api.client.asyncio.sleep", new_callable=AsyncMock):
+        with patch("asyncio.sleep", new_callable=AsyncMock):
             with patch.object(
                 client.session, "get", new_callable=AsyncMock, return_value=mock_response("")
             ):
@@ -603,7 +603,7 @@ class TestSessionManagement:
         client._username = "user@test.com"
         client._authenticated = True
 
-        with patch("boursedirect_api.client.asyncio.sleep", new_callable=AsyncMock):
+        with patch("asyncio.sleep", new_callable=AsyncMock):
             with patch.object(
                 client.session,
                 "post",
@@ -626,7 +626,7 @@ class TestSessionManagement:
         client.session.cookies.set("test", "value")
         client._authenticated = True
 
-        with patch("boursedirect_api.client.asyncio.sleep", new_callable=AsyncMock):
+        with patch("asyncio.sleep", new_callable=AsyncMock):
             with patch.object(
                 client.session,
                 "post",
@@ -644,7 +644,7 @@ class TestSessionManagement:
         client = BourseDirectClient()
         response = mock_response({"sessions": []})
 
-        with patch("boursedirect_api.client.asyncio.sleep", new_callable=AsyncMock):
+        with patch("asyncio.sleep", new_callable=AsyncMock):
             with patch.object(
                 client.session, "get", new_callable=AsyncMock, return_value=response
             ) as mock_get:
@@ -677,7 +677,7 @@ class TestAdditionalEndpoints:
         state_response = mock_response({"enabled": True})
         delete_response = mock_response({"status": "deleted"})
 
-        with patch("boursedirect_api.client.asyncio.sleep", new_callable=AsyncMock):
+        with patch("asyncio.sleep", new_callable=AsyncMock):
             with patch.object(
                 client.session,
                 "post",
@@ -730,7 +730,7 @@ class TestFullLoginFlow:
             {"success": True, "redirect": "/fr/page/inventaire"}
         )
 
-        with patch("boursedirect_api.client.asyncio.sleep", new_callable=AsyncMock):
+        with patch("asyncio.sleep", new_callable=AsyncMock):
             with patch.object(
                 client.session,
                 "get",
@@ -801,7 +801,7 @@ class TestListPortfolios:
         response.text = self._sample_html
         response.raise_for_status = MagicMock()
 
-        with patch("boursedirect_api.client.asyncio.sleep", new_callable=AsyncMock):
+        with patch("asyncio.sleep", new_callable=AsyncMock):
             with patch.object(
                 client.session, "get", new_callable=AsyncMock, return_value=response
             ) as mock_get:
@@ -824,7 +824,7 @@ class TestListPortfolios:
         response.text = "<html><body>No portfolios</body></html>"
         response.raise_for_status = MagicMock()
 
-        with patch("boursedirect_api.client.asyncio.sleep", new_callable=AsyncMock):
+        with patch("asyncio.sleep", new_callable=AsyncMock):
             with patch.object(
                 client.session, "get", new_callable=AsyncMock, return_value=response
             ):
@@ -836,7 +836,7 @@ class TestListPortfolios:
     async def test_list_portfolios_raises_on_error(self):
         client = BourseDirectClient()
 
-        with patch("boursedirect_api.client.asyncio.sleep", new_callable=AsyncMock):
+        with patch("asyncio.sleep", new_callable=AsyncMock):
             with patch.object(
                 client.session,
                 "get",
@@ -915,7 +915,7 @@ class TestListPositions:
         response.text = self._sample_html
         response.raise_for_status = MagicMock()
 
-        with patch("boursedirect_api.client.asyncio.sleep", new_callable=AsyncMock):
+        with patch("asyncio.sleep", new_callable=AsyncMock):
             with patch.object(
                 client.session, "get", new_callable=AsyncMock, return_value=response
             ) as mock_get:
@@ -942,7 +942,7 @@ class TestListPositions:
         response.text = "<html><body>No positions</body></html>"
         response.raise_for_status = MagicMock()
 
-        with patch("boursedirect_api.client.asyncio.sleep", new_callable=AsyncMock):
+        with patch("asyncio.sleep", new_callable=AsyncMock):
             with patch.object(
                 client.session, "get", new_callable=AsyncMock, return_value=response
             ):
@@ -954,7 +954,7 @@ class TestListPositions:
     async def test_list_positions_raises_on_error(self):
         client = BourseDirectClient()
 
-        with patch("boursedirect_api.client.asyncio.sleep", new_callable=AsyncMock):
+        with patch("asyncio.sleep", new_callable=AsyncMock):
             with patch.object(
                 client.session,
                 "get",
