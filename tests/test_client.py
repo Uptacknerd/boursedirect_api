@@ -5,9 +5,16 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import keyring
+import keyring.errors
 import pytest
 
 from boursedirect_api.client import BourseDirectClient, Portfolio, Position
+from boursedirect_api.exceptions import (
+    BourseDirectAuthError,
+    BourseDirectDataError,
+    BourseDirectStateError,
+    SessionPersistenceError,
+)
 
 
 def mock_response(data):
@@ -214,7 +221,7 @@ class TestLogin:
                     client.session, "post", new_callable=AsyncMock, return_value=response
                 ):
                     with patch.object(keyring, "set_password") as set_password:
-                        with pytest.raises(ValueError, match="did not confirm authentication"):
+                        with pytest.raises(BourseDirectAuthError, match="did not confirm authentication"):
                             await client.login("user@test.com", "password")
 
         assert not client.authenticated
@@ -233,7 +240,7 @@ class TestLogin:
                     client.session, "post", new_callable=AsyncMock, return_value=response
                 ):
                     with patch.object(keyring, "set_password") as set_password:
-                        with pytest.raises(RuntimeError, match="BDSESSION"):
+                        with pytest.raises(SessionPersistenceError, match="BDSESSION"):
                             await client.login("user@test.com", "password")
 
         assert not client.authenticated
@@ -259,7 +266,7 @@ class TestLogin:
                         "set_password",
                         side_effect=keyring.errors.KeyringError("backend unavailable"),
                     ):
-                        with pytest.raises(RuntimeError, match="system keyring"):
+                        with pytest.raises(SessionPersistenceError, match="system keyring"):
                             await client.login("user@test.com", "password")
 
         assert not client.authenticated
@@ -424,7 +431,7 @@ class TestLoginWith2FA:
     async def test_login_with_2fa_requires_pending_challenge(self):
         client = BourseDirectClient()
 
-        with pytest.raises(ValueError, match="No pending 2FA challenge"):
+        with pytest.raises(BourseDirectStateError, match="No pending 2FA challenge"):
             await client.login_with_2fa("user@test.com", "password", "123456")
 
     @pytest.mark.asyncio
@@ -451,7 +458,7 @@ class TestLoginWith2FA:
                     client.session, "post", new_callable=AsyncMock, side_effect=responses
                 ):
                     await client.login("user@test.com", "password")
-                    with pytest.raises(ValueError, match="did not confirm"):
+                    with pytest.raises(BourseDirectAuthError, match="did not confirm"):
                         await client.login_with_2fa(
                             "user@test.com", "password", "123456"
                         )
@@ -591,7 +598,7 @@ class TestSessionManagement:
         )
 
         with patch.object(keyring, "get_password", return_value=stored_cookie):
-            with pytest.raises(ValueError, match="Stored session data is invalid"):
+            with pytest.raises(BourseDirectDataError, match="Stored session data is invalid"):
                 await client.restore_session("user@test.com")
 
         assert not client.authenticated
@@ -816,6 +823,44 @@ class TestListPortfolios:
         assert portfolios[1].account_type == "CTO"
         assert portfolios[1].asset_count == 0
         assert "/fr/mon-compte/portefeuilles" in mock_get.call_args.args[0]
+
+    @pytest.mark.asyncio
+    async def test_list_portfolios_uses_card_number_as_name_and_id(self):
+        client = BourseDirectClient()
+        response = MagicMock()
+        response.text = """
+        <div id="cards-container">
+          <div class="card" data-testid="card-0">
+            <span class="asset-count">3 actifs</span>
+            <span data-testid="card-type-0">PEA</span>
+            <span data-testid="card-numbers-0">EXAMPLE-ACCOUNT-1</span>
+            <span data-testid="card-label-0">Example account holder</span>
+          </div>
+          <div class="card" data-id="LEGACY-ACCOUNT-2" data-testid="card-1">
+            <span class="asset-count">0 actifs</span>
+            <span data-testid="card-type-1">CTO</span>
+            <span data-testid="card-label-1">Example account holder</span>
+          </div>
+        </div>
+        """
+        response.raise_for_status = MagicMock()
+
+        with patch("asyncio.sleep", new_callable=AsyncMock):
+            with patch.object(
+                client.session, "get", new_callable=AsyncMock, return_value=response
+            ):
+                portfolios = await client.list_portfolios()
+
+        assert len(portfolios) == 2
+        assert portfolios[0].id == "EXAMPLE-ACCOUNT-1"
+        assert portfolios[0].name == "EXAMPLE-ACCOUNT-1"
+        assert portfolios[0].account_type == "PEA"
+        assert portfolios[0].label == "Example account holder"
+        assert portfolios[0].asset_count == 3
+        assert portfolios[1].id == "LEGACY-ACCOUNT-2"
+        assert portfolios[1].name == "LEGACY-ACCOUNT-2"
+        assert portfolios[1].account_type == "CTO"
+        assert portfolios[1].asset_count == 0
 
     @pytest.mark.asyncio
     async def test_list_portfolios_empty_page(self):

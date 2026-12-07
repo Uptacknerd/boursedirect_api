@@ -104,6 +104,24 @@ async def manage_sessions(client):
     await client.logout()
 ```
 
+### Portfolio Accounts
+
+```python
+async with BourseDirectClient() as client:
+    portfolios = await client.list_portfolios()
+    for portfolio in portfolios:
+        print(
+            portfolio.name,
+            portfolio.account_type,
+            portfolio.label,
+            portfolio.asset_count,
+        )
+```
+
+`list_portfolios()` reads the account number and available card metadata
+(account type, holder label, and asset count) from the portfolio page. The
+account number is available as both `name` and `id`.
+
 ### Custom Configuration
 
 ```python
@@ -113,6 +131,15 @@ client = BourseDirectClient(branding="ginkgo")
 # Custom User-Agent
 client = BourseDirectClient(user_agent="CustomAgent/1.0")
 ```
+
+## Error Handling
+
+Login and 2FA failures raise `BourseDirectAuthError`, so generic consumers can
+catch `connectors_contract.AuthenticationError`. Invalid response payloads
+raise `BourseDirectDataError`, misuse of the client raises
+`BourseDirectStateError`, and keyring problems raise `SessionPersistenceError`.
+All of them derive from `BourseDirectError`
+(`connectors_contract.ConnectorError`).
 
 ## Project Structure
 

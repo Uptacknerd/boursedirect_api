@@ -3,6 +3,7 @@
 import asyncio
 import re
 from dataclasses import dataclass
+from html import unescape
 
 from .core import ClientCore
 
@@ -22,6 +23,11 @@ class Portfolio:
 
     asset_count: int
     """Number of assets held (0 when empty)."""
+
+    @property
+    def name(self) -> str:
+        """Visible account name shown in the portfolio card."""
+        return self.id
 
 
 @dataclass
@@ -79,31 +85,46 @@ class PortfolioMixin(ClientCore):
         html = resp.text
 
         portfolios: list[Portfolio] = []
-        # Find each card by data-id, then extract fields within that card
-        card_id_re = re.compile(r'data-id="([^"]+)"')
-        for m in card_id_re.finditer(html):
-            portfolio_id = m.group(1)
-            # Slice from this match to the next card-id (or end)
-            end = card_id_re.search(html, m.end()).start() if card_id_re.search(html, m.end()) else len(html)
-            card_block = html[m.start():end]
+        card_re = re.compile(
+            r'<div\b(?=[^>]*\bdata-testid=["\']card-\d+["\'])[^>]*>',
+            re.IGNORECASE,
+        )
+        cards = list(card_re.finditer(html))
+        for index, card in enumerate(cards):
+            end = cards[index + 1].start() if index + 1 < len(cards) else len(html)
+            card_block = html[card.start() : end]
 
+            number_m = re.search(
+                r'data-testid=["\']card-numbers-\d+["\'][^>]*>\s*([^<]+)',
+                card_block,
+                re.IGNORECASE,
+            )
+            card_id_m = re.search(
+                r'\bdata-id=["\']([^"\']+)["\']', card_block, re.IGNORECASE
+            )
             account_type_m = re.search(
-                r'data-testid="card-type-\d+"[^>]*>\s*([^<]+)', card_block
+                r'data-testid=["\']card-type-\d+["\'][^>]*>\s*([^<]+)',
+                card_block,
+                re.IGNORECASE,
             )
             label_m = re.search(
-                r'data-testid="card-label-\d+"[^>]*>\s*([^<]+)', card_block
+                r'data-testid=["\']card-label-\d+["\'][^>]*>\s*([^<]+)',
+                card_block,
+                re.IGNORECASE,
             )
-            asset_m = re.search(r"(\d+)\s+actif", card_block)
+            asset_m = re.search(r"(\d+)\s+actif", card_block, re.IGNORECASE)
+            account_number_m = number_m or card_id_m
 
-            if not account_type_m or not label_m:
+            if account_number_m is None or not account_type_m or not label_m:
                 continue
 
+            portfolio_id = unescape(account_number_m.group(1).strip())
             asset_count = int(asset_m.group(1)) if asset_m else 0
             portfolios.append(
                 Portfolio(
                     id=portfolio_id,
-                    account_type=account_type_m.group(1).strip(),
-                    label=label_m.group(1).strip(),
+                    account_type=unescape(account_type_m.group(1).strip()),
+                    label=unescape(label_m.group(1).strip()),
                     asset_count=asset_count,
                 )
             )

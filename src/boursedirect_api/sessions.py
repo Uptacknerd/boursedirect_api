@@ -5,12 +5,10 @@ import json
 from http.cookiejar import Cookie
 
 import keyring
+import keyring.errors
 
 from .core import ClientCore
-
-
-class SessionPersistenceError(RuntimeError):
-    """Raised when an authenticated session cannot be saved for reuse."""
+from .exceptions import BourseDirectDataError, BourseDirectStateError, SessionPersistenceError
 
 
 class SessionManagementMixin(ClientCore):
@@ -72,7 +70,7 @@ class SessionManagementMixin(ClientCore):
         """
         account = username.strip()
         if not account:
-            raise ValueError("username must not be empty")
+            raise BourseDirectStateError("username must not be empty")
 
         stored = await asyncio.to_thread(
             keyring.get_password, self._keyring_service, account
@@ -82,12 +80,12 @@ class SessionManagementMixin(ClientCore):
 
         cookie_data = json.loads(stored)
         if not isinstance(cookie_data, list):
-            raise ValueError("Stored session data is invalid")
+            raise BourseDirectDataError("Stored session data is invalid")
 
         cookies: list[Cookie] = []
         for item in cookie_data:
             if not isinstance(item, dict):
-                raise ValueError("Stored session data is invalid")
+                raise BourseDirectDataError("Stored session data is invalid")
             name, value, domain, path = (
                 item.get("name"),
                 item.get("value"),
@@ -97,7 +95,10 @@ class SessionManagementMixin(ClientCore):
             secure = item.get("secure")
             expires = item.get("expires")
             if (
-                not all(isinstance(field, str) for field in (name, value, domain, path))
+                not isinstance(name, str)
+                or not isinstance(value, str)
+                or not isinstance(domain, str)
+                or not isinstance(path, str)
                 or not name
                 or not self._is_boursedirect_domain(domain)
                 or not isinstance(secure, bool)
@@ -106,7 +107,7 @@ class SessionManagementMixin(ClientCore):
                     and (not isinstance(expires, int) or isinstance(expires, bool))
                 )
             ):
-                raise ValueError("Stored session data is invalid")
+                raise BourseDirectDataError("Stored session data is invalid")
             cookies.append(
                 Cookie(
                     version=0,

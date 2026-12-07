@@ -40,6 +40,9 @@ The client adds `two_factor_required: true` to this challenge response. It
 indicates that the user should proceed to 2FA validation, not that
 authentication has completed.
 
+When the response is a plain failure (`success: false` without a 2FA
+challenge), `login()` raises `BourseDirectAuthError`.
+
 **Prerequisite — load the login page first.** The server sets the
 `BDSESSION` cookie (plus WAF fingerprint cookies, e.g. `TS01e0816e` /
 `TSc774ec57027` from the F5 BIG-IP ASM layer) when the login page
@@ -86,7 +89,9 @@ Body: {username, password, branding, redirect}
 The request uses the same credential body as standard login (`redirect`
 defaults to `null`). The 2FA code is submitted separately to the code
 validation endpoint. A successful response is `{"success":true,"redirect":"..."}`;
-the client saves the session only after this final login succeeds.
+the client saves the session only after this final login succeeds. When the
+final response is not `success: true`, `login_with_2fa()` raises
+`BourseDirectAuthError`.
 
 ### TOTP Validation (Authenticator App)
 
@@ -234,7 +239,8 @@ Same as unlock but triggers 2FA flow.
 GET /fr/mon-compte/portefeuilles
 ```
 
-Returns an HTML page with server-side rendered portfolio cards. No dedicated JSON API endpoint exists — parse the HTML to extract portfolio data.
+Returns the portfolio page as HTML. The client parses the rendered portfolio
+cards; a dedicated JSON endpoint has not been verified.
 
 **React Bundle**: `/apps/portfolio/production/portfolio.js`
 
@@ -258,11 +264,17 @@ Portfolios are rendered as cards inside `#cards-container`:
 
 #### Extraction
 
-For each card in `#cards-container`:
-- `data-id` attribute → portfolio ID (e.g., `508TI00000000000EUR`)
+For each card in `#cards-container`, `list_portfolios()` returns a `Portfolio`
+with:
+- `.name` and `.id` → the visible account number from
+  `[data-testid="card-numbers-{n}"]` (e.g., `508TI00000000000EUR`)
 - `[data-testid="card-type-{n}"]` → account type (`PEA`, `CTO`, etc.)
 - `.AccountCardSelector-module_assetNb_dr-TI` → asset count text (e.g., `20 actifs`)
 - `[data-testid="card-label-{n}"]` → account holder label
+
+The `Portfolio` model exposes the parsed values as `name`, `id`,
+`account_type`, `label`, and integer `asset_count` attributes. `name` and `id`
+refer to the same visible account number.
 
 #### Portfolio Types
 
@@ -324,6 +336,18 @@ POST /hub/instruments/sheets/intraday
 ```
 
 Returns intraday instrument data for the portfolio holdings.
+
+## Error Handling
+
+All errors derive from `connectors_contract.exceptions.ConnectorError` via
+`BourseDirectError`:
+
+| Class | Raised when |
+| --- | --- |
+| `BourseDirectAuthError` | Login or 2FA completion was rejected (`success` not true). Also a `connectors_contract.AuthenticationError`. |
+| `BourseDirectDataError` | A response body could not be parsed or had an unexpected shape (2FA system listing, stored session data). |
+| `BourseDirectStateError` | The client was used in an invalid state (no pending 2FA challenge, username mismatch, unsupported 2FA method, no enabled 2FA method). |
+| `SessionPersistenceError` | The session cookie could not be saved to or read from the system keyring. |
 
 ## Technical Notes
 

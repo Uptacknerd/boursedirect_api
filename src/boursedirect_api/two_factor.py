@@ -3,6 +3,8 @@
 from collections.abc import Mapping
 from typing import Optional
 
+from .exceptions import BourseDirectDataError, BourseDirectStateError
+
 
 _TWO_FACTOR_TYPES = {
     "totp": "totp",
@@ -21,22 +23,32 @@ def normalize_2fa_method(value: object) -> Optional[str]:
 
 def get_enabled_2fa_methods(active_systems: object) -> list[str]:
     if not isinstance(active_systems, Mapping):
-        raise ValueError("Bourse Direct returned an invalid 2FA systems response")
+        raise BourseDirectDataError(
+            "Bourse Direct returned an invalid 2FA systems response"
+        )
     systems = active_systems.get("systems")
     if not isinstance(systems, list):
-        raise ValueError("Bourse Direct returned an invalid 2FA systems response")
+        raise BourseDirectDataError(
+            "Bourse Direct returned an invalid 2FA systems response"
+        )
 
     methods = []
     for system in systems:
         if not isinstance(system, Mapping):
-            raise ValueError("Bourse Direct returned an invalid 2FA system")
+            raise BourseDirectDataError(
+                "Bourse Direct returned an invalid 2FA system"
+            )
         if system.get("enabled") is not True:
             continue
         method = normalize_2fa_method(system.get("type"))
         if method is None:
-            raise ValueError("Bourse Direct enabled an unsupported 2FA method")
+            raise BourseDirectDataError(
+                "Bourse Direct enabled an unsupported 2FA method"
+            )
         if method not in methods:
             methods.append(method)
     if not methods:
-        raise ValueError("No supported 2FA method is enabled for this account")
+        raise BourseDirectStateError(
+            "No supported 2FA method is enabled for this account"
+        )
     return methods

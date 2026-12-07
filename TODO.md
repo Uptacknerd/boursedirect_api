@@ -18,11 +18,12 @@
 
 ### In progress
 
-- [ ] Discover portfolio/account endpoints (use browser to inspect network traffic; endpoint remains unverified)
+- [ ] Verify a portfolio data endpoint if the rendered-page response does not contain the account cards
 
 ### Backlog
 
-- [ ] Implement portfolio query methods
+- [x] Implement portfolio listing from account-card HTML (account number, type, holder label, and asset count)
+- [x] Add CLI command to list portfolios
 - [ ] Add account balance endpoint
 - [ ] Add holdings/positions endpoint
 - [ ] Add transaction history endpoint
@@ -35,7 +36,11 @@
 
 ## Errors and resilience
 
-- [ ] Add comprehensive error types (e.g. `AuthenticationError`, `RateLimitError`)
+- [x] Raise `BourseDirectAuthError` (contract `AuthenticationError`) for failed
+  login and failed 2FA completion instead of `BourseDirectDataError`
+- [ ] Wrap malformed stored-session JSON (`json.loads` in `sessions.py`) in
+  `BourseDirectDataError` so corrupt sessions stay inside the shared hierarchy
+- [ ] Add comprehensive error types (e.g. `RateLimitError`)
 
 ## Documentation and tests
 

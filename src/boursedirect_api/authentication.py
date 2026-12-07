@@ -4,6 +4,7 @@ import asyncio
 from typing import Optional
 
 from .core import ClientCore
+from .exceptions import BourseDirectAuthError, BourseDirectStateError
 
 
 class AuthenticationMixin(ClientCore):
@@ -82,7 +83,9 @@ class AuthenticationMixin(ClientCore):
         )
         if not self._two_factor_pending:
             if result.get("success") is False:
-                raise ValueError("Bourse Direct did not confirm authentication")
+                raise BourseDirectAuthError(
+                    "Bourse Direct did not confirm authentication"
+                )
             await self._save_session()
             self._authenticated = True
         return result
@@ -107,9 +110,13 @@ class AuthenticationMixin(ClientCore):
         """
         account = username.strip()
         if not self._two_factor_pending:
-            raise ValueError("No pending 2FA challenge; call login() first")
+            raise BourseDirectStateError(
+                "No pending 2FA challenge; call login() first"
+            )
         if account != self._username:
-            raise ValueError("2FA username must match the pending login")
+            raise BourseDirectStateError(
+                "2FA username must match the pending login"
+            )
 
         self._authenticated = False
         if method in ("totp", "authenticator"):
@@ -117,7 +124,7 @@ class AuthenticationMixin(ClientCore):
         elif method in ("sms", "otp", "email"):
             await self.validate_otp(code, trusted_device=trusted_device)
         else:
-            raise ValueError(f"Unsupported 2FA method: {method!r}")
+            raise BourseDirectStateError(f"Unsupported 2FA method: {method!r}")
 
         data = {
             "username": account,
@@ -127,7 +134,9 @@ class AuthenticationMixin(ClientCore):
         }
         result = await self._post("/login-2fa", data)
         if result.get("success") is not True:
-            raise ValueError("Bourse Direct did not confirm the 2FA login")
+            raise BourseDirectAuthError(
+                "Bourse Direct did not confirm the 2FA login"
+            )
 
         self._two_factor_pending = False
         await self._save_session()
