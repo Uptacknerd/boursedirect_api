@@ -1030,3 +1030,37 @@ class TestListPositions:
         assert p.ticker == "CS"
         assert p.quantity == 8
         assert p.valuation == 376.0
+
+
+class TestCapabilities:
+    """Test the connectors_contract capabilities descriptor."""
+
+    def test_broker_identifier(self):
+        client = BourseDirectClient()
+        assert client.broker == "boursedirect"
+
+    def test_capabilities_descriptor(self):
+        from connectors_contract import Capabilities, TwoFactorMethod
+
+        client = BourseDirectClient()
+        caps = client.capabilities
+        assert isinstance(caps, Capabilities)
+        assert caps.two_factor is True
+        assert TwoFactorMethod.TOTP in caps.two_factor_methods
+        assert TwoFactorMethod.SMS in caps.two_factor_methods
+        assert TwoFactorMethod.EMAIL in caps.two_factor_methods
+        assert caps.session_persistence is True
+        assert caps.multiple_accounts is True
+        assert caps.positions is True
+        # Not yet verified against a stable endpoint (see TODO.md).
+        assert caps.transactions is False
+        assert caps.cash is False
+        assert caps.portfolio_value_history is False
+
+    def test_capabilities_frozen(self):
+        from connectors_contract import Capabilities
+
+        client = BourseDirectClient()
+        caps = client.capabilities
+        with pytest.raises(Exception):
+            caps.positions = False  # type: ignore[misc]
