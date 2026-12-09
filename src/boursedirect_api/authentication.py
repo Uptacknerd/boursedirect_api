@@ -1,7 +1,7 @@
 """Authentication and two-factor API mixin."""
 
 import asyncio
-from typing import Optional
+from typing import Any, Optional
 
 from .core import ClientCore
 from .exceptions import BourseDirectAuthError, BourseDirectStateError
@@ -11,8 +11,8 @@ class AuthenticationMixin(ClientCore):
     """Login and second-factor operations."""
 
     async def _post_login(
-        self, data: dict, delay: float = 1.0
-    ) -> tuple[dict, bool]:
+        self, data: dict[str, Any], delay: float = 1.0
+    ) -> tuple[dict[str, Any], bool]:
         """POST to /hub/auth/login, allowing 403 as a valid 2FA challenge.
 
         When the account has 2FA enabled, the server returns HTTP 403 with
@@ -25,14 +25,15 @@ class AuthenticationMixin(ClientCore):
         resp = await self.session.post(url, json=data)
         if resp.status_code == 403:
             try:
-                body = resp.json()
+                body: dict[str, Any] = resp.json()
             except ValueError:
                 resp.raise_for_status()
                 raise
             if self._has_2fa_required_error(body):
                 return {**body, "two_factor_required": True}, True
         resp.raise_for_status()
-        return resp.json(), False
+        result: dict[str, Any] = resp.json()
+        return result, False
 
     @staticmethod
     def _has_2fa_required_error(body: object) -> bool:
@@ -55,7 +56,7 @@ class AuthenticationMixin(ClientCore):
 
     async def login(
         self, username: str, password: str, redirect: Optional[str] = None
-    ) -> dict:
+    ) -> dict[str, Any]:
         """Login with username and password.
 
         Returns session data. If 2FA is required, the server responds
@@ -71,7 +72,7 @@ class AuthenticationMixin(ClientCore):
         self._authenticated = False
         self._two_factor_pending = False
         await self._prepare_login()
-        data = {
+        data: dict[str, Any] = {
             "username": self._username,
             "password": password,
             "branding": self.branding,
@@ -98,7 +99,7 @@ class AuthenticationMixin(ClientCore):
         method: str = "totp",
         trusted_device: bool = False,
         redirect: Optional[str] = None,
-    ) -> dict:
+    ) -> dict[str, Any]:
         """Validate a 2FA code and complete the pending login.
 
         The code is validated first; then the credentials are resubmitted to
@@ -126,7 +127,7 @@ class AuthenticationMixin(ClientCore):
         else:
             raise BourseDirectStateError(f"Unsupported 2FA method: {method!r}")
 
-        data = {
+        data: dict[str, Any] = {
             "username": account,
             "password": password,
             "branding": self.branding,
@@ -143,39 +144,44 @@ class AuthenticationMixin(ClientCore):
         self._authenticated = True
         return result
 
-    async def validate_totp(self, code: str, trusted_device: bool = False) -> dict:
+    async def validate_totp(
+        self, code: str, trusted_device: bool = False
+    ) -> dict[str, Any]:
         """Validate TOTP (authenticator app) code."""
-        data = {
+        data: dict[str, Any] = {
             "code": code,
             "branding": self.branding,
             "trusted_device": trusted_device,
         }
         return await self._post("/two-factor/validate-totp", data)
 
-    async def validate_otp(self, code: str, trusted_device: bool = False) -> dict:
+    async def validate_otp(
+        self, code: str, trusted_device: bool = False
+    ) -> dict[str, Any]:
         """Validate OTP (email/SMS) code."""
-        data = {
+        data: dict[str, Any] = {
             "code": code,
             "branding": self.branding,
             "trusted_device": trusted_device,
         }
         return await self._post("/two-factor/validate-otp", data)
 
-    async def generate_otp(self) -> dict:
+    async def generate_otp(self) -> dict[str, Any]:
         """Generate and send OTP via email/SMS."""
         return await self._post(
             "/two-factor/generate-and-send-otp", {"branding": self.branding}
         )
 
-    async def get_2fa_state(self) -> dict:
+    async def get_2fa_state(self) -> dict[str, Any]:
         """Get current 2FA configuration."""
         url = self._auth_url(f"/two-factor/login/state/{self.branding}")
         await asyncio.sleep(0.5)
         resp = await self.session.get(url)
         resp.raise_for_status()
-        return resp.json()
+        result: dict[str, Any] = resp.json()
+        return result
 
-    async def get_2fa_active_systems(self) -> dict:
+    async def get_2fa_active_systems(self) -> dict[str, Any]:
         """List the account's active second-factor methods during login."""
         url = self._auth_url(
             f"/two-factor/login/active-systems/{self.branding}"
@@ -183,4 +189,5 @@ class AuthenticationMixin(ClientCore):
         await asyncio.sleep(0.5)
         resp = await self.session.get(url)
         resp.raise_for_status()
-        return resp.json()
+        result: dict[str, Any] = resp.json()
+        return result

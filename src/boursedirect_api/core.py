@@ -2,7 +2,7 @@
 
 import asyncio
 from abc import ABC, abstractmethod
-from typing import Optional
+from typing import Any, Optional
 
 import httpx
 
@@ -51,13 +51,16 @@ class ClientCore(ABC):
     def _auth_url(self, path: str) -> str:
         return f"{self.BASE_URL}{self.AUTH_PREFIX}{path}"
 
-    async def _post(self, path: str, data: dict, delay: float = 1.0) -> dict:
+    async def _post(
+        self, path: str, data: dict[str, Any], delay: float = 1.0
+    ) -> dict[str, Any]:
         """POST to auth endpoint with polite delay."""
         await asyncio.sleep(delay)
         url = self._auth_url(path)
         resp = await self.session.post(url, json=data)
         resp.raise_for_status()
-        return resp.json()
+        result: dict[str, Any] = resp.json()
+        return result
 
     @abstractmethod
     async def _save_session(self) -> None:
