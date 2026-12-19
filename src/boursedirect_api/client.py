@@ -3,14 +3,16 @@
 from connectors_contract import Capabilities, TwoFactorMethod
 
 from .authentication import AuthenticationMixin
-from .portfolio import Portfolio, PortfolioMixin, Position
+from .portfolio import Order, Portfolio, PortfolioMixin, Position, Trade
 from .sessions import SessionManagementMixin, SessionPersistenceError
 
 __all__ = [
     "BourseDirectClient",
+    "Order",
     "Portfolio",
     "Position",
     "SessionPersistenceError",
+    "Trade",
 ]
 
 
@@ -32,8 +34,9 @@ class BourseDirectClient(
     def capabilities(self) -> Capabilities:
         """What this connector supports (``connectors_contract``).
 
-        Transactions and cash are not yet verified against a stable
-        endpoint, so they are advertised as unsupported (see TODO.md).
+        Transactions are delivered by the portfolio Socket.IO service
+        (``order.snapshot``/``order.update`` events with per-execution
+        ``trades``). Cash is not yet verified against a stable endpoint.
         """
         return Capabilities(
             two_factor=True,
@@ -45,9 +48,11 @@ class BourseDirectClient(
             session_persistence=True,
             multiple_accounts=True,
             positions=True,
-            transactions=False,
+            transactions=True,
             cash=False,
             portfolio_value_history=False,
+            fractional_positions=False,
+            currency_decimal_places=2,
         )
 
     async def __aenter__(self) -> "BourseDirectClient":

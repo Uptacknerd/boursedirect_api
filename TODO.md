@@ -26,7 +26,7 @@
 - [x] Add CLI command to list portfolios
 - [ ] Add account balance endpoint
 - [ ] Add holdings/positions endpoint
-- [ ] Add transaction history endpoint
+- [x] Add transaction history endpoint (order.snapshot/order.update events over the portfolio WebSocket)
 
 ## Security and request handling
 

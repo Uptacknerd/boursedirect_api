@@ -3,6 +3,7 @@
 import asyncio
 import json
 from http.cookiejar import Cookie
+from typing import Callable, Optional
 
 import keyring
 import keyring.errors
@@ -17,6 +18,30 @@ class SessionManagementMixin(ClientCore):
     @property
     def _keyring_service(self) -> str:
         return f"{self.KEYRING_SERVICE}:{self.branding}"
+
+    def set_keyring_transformer(
+        self,
+        encrypt: Optional[Callable[[str], str]] = None,
+        decrypt: Optional[Callable[[str], str]] = None,
+    ) -> None:
+        """Install envelope encryption for keyring deposits.
+
+        When set, values are passed through *encrypt* before
+        ``keyring.set_password`` and through *decrypt* after
+        ``keyring.get_password``, so the OS keyring only ever stores
+        ciphertext. Legacy plaintext entries are still readable when
+        *decrypt* falls back to returning the stored value unchanged.
+        """
+        self._keyring_encrypt = encrypt
+        self._keyring_decrypt = decrypt
+
+    def _seal_for_keyring(self, payload: str) -> str:
+        encrypt = getattr(self, "_keyring_encrypt", None)
+        return encrypt(payload) if encrypt else payload
+
+    def _unseal_from_keyring(self, stored: str) -> str:
+        decrypt = getattr(self, "_keyring_decrypt", None)
+        return decrypt(stored) if decrypt else stored
 
     @staticmethod
     def _is_boursedirect_domain(domain: str) -> bool:
@@ -55,7 +80,7 @@ class SessionManagementMixin(ClientCore):
                 keyring.set_password,
                 self._keyring_service,
                 self._username,
-                json.dumps(cookies),
+                self._seal_for_keyring(json.dumps(cookies)),
             )
         except keyring.errors.KeyringError as exc:
             raise SessionPersistenceError(
@@ -78,7 +103,7 @@ class SessionManagementMixin(ClientCore):
         if stored is None:
             return False
 
-        cookie_data = json.loads(stored)
+        cookie_data = json.loads(self._unseal_from_keyring(stored))
         if not isinstance(cookie_data, list):
             raise BourseDirectDataError("Stored session data is invalid")
 

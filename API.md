@@ -233,48 +233,98 @@ Same as unlock but triggers 2FA flow.
 
 ## Portfolio Management
 
+### Portfolio WebSocket Service
+
+Portfolios, positions, balances and orders are all delivered over a
+Socket.IO (Engine.IO v3) service:
+
+```
+wss://www.boursedirect.fr/backend/portfolio/?EIO=3&transport=websocket
+```
+
+Authentication is cookie-based (the `BDSESSION` cookie from login); the
+client sends browser-like `Cookie`/`Origin`/`User-Agent` headers on the
+handshake.
+
+#### Protocol
+
+| Packet | Direction | Meaning |
+|--------|-----------|---------|
+| `0` | server → client | Engine.IO open |
+| `40` | client → server | Connect the default Socket.IO namespace |
+| `40{...}` | server → client | Namespace connect ack |
+| `42["authorized", {...}]` | server → client | Account list (`portfolios` array) |
+| `42["subscribe.all", "<portfolio_id>"]` | client → server | Subscribe to one account |
+| `42["balance.snapshot"/"balance.update", ...]` | server → client | Cash/portfolio valuations |
+| `42["position.snapshot"/"position.update"/"position.destroy", ...]` | server → client | Position events |
+| `42["order.snapshot"/"order.update", ...]` | server → client | Order events (see below) |
+| `2` / `3` | server → client / client → server | Heartbeat ping/pong |
+
+After `authorized`, the browser app emits `subscribe.all` once per account.
+The server then pushes the known orders (`order.snapshot`) followed by live
+updates (`order.update`) whenever an order changes. Orders belonging to the
+demo account (portfolio id containing `508TI980`) are ignored by the browser
+app and by this client.
+
+#### Order Payload
+
+Each `order.snapshot`/`order.update` event carries an order object:
+
+```json
+{
+  "uuid": "order-uuid",
+  "portfolio": "508TI00000000000EUR",
+  "side": "buy",
+  "type": "limit",
+  "status": "market.filled",
+  "share": {
+    "isin": "FR0000120073",
+    "name": "GROUPE CREDIT AGRICOLE",
+    "ticker": "AC",
+    "currency": "EUR",
+    "mic": "XPAR",
+    "market": { "mic": "XPAR", "name": "Euronext Paris" }
+  },
+  "quantity": { "ask": 10, "left": 0, "trade": 10 },
+  "price": { "limit": 42.5, "stop": null },
+  "execution_price": 42.4,
+  "settlement": "cash",
+  "creation_date": "2024-01-15T09:00:00",
+  "validity_date": "2024-01-16T17:30:00",
+  "execution_date": "2024-01-15T09:05:00",
+  "trades": [
+    {
+      "date": "2024-01-15T09:05:00",
+      "quantity": 10,
+      "price": 42.4,
+      "avg_price": 42.4,
+      "market": { "mic": "XPAR", "name": "Euronext Paris" }
+    }
+  ],
+  "fees": { "amount": { "total": 4.2 } },
+  "FCEPlusMinusValue": null,
+  "nature": "simple",
+  "is_cancellable": false
+}
+```
+
+The `trades` array is the per-execution transaction history rendered by the
+"Transactions" tab of the web app. `order.update` mutates orders live
+(partial fills append to `trades`), so consumers should upsert by `uuid`.
+
+Known `status` values: `created`, `market.new`, `on_the_market`,
+`on_the_trigger`, `to_send_to_flush`, `market.filled`, `market.cancel`.
+
 ### List Portfolios
 
-```
-GET /fr/mon-compte/portefeuilles
+```python
+portfolios = await client.list_portfolios()
 ```
 
-Returns the portfolio page as HTML. The client parses the rendered portfolio
-cards; a dedicated JSON endpoint has not been verified.
+Returns the accounts reported by the `authorized` event of the portfolio
+WebSocket (id, type, label). A dedicated REST endpoint has not been verified.
 
 **React Bundle**: `/apps/portfolio/production/portfolio.js`
-
-#### HTML Structure
-
-Portfolios are rendered as cards inside `#cards-container`:
-
-```html
-<div id="cards-container">
-  <div class="AccountCardSelector-module_card_Zt5-8 card"
-       data-card="0"
-       data-id="508TI00000000000EUR"
-       data-testid="card-0">
-    <span class="AccountCardSelector-module_assetNb_dr-TI">20 actifs</span>
-    <span class="AccountCardSelector-module_accountType_4Vqxw" data-testid="card-type-0">PEA</span>
-    <span class="AccountCardSelector-module_numbers_SY8Ef card-numbers" data-testid="card-numbers-0">508TI00000000000EUR</span>
-    <span class="AccountCardSelector-module_accountLabel_n7GNk" data-testid="card-label-0">MR DOE John</span>
-  </div>
-</div>
-```
-
-#### Extraction
-
-For each card in `#cards-container`, `list_portfolios()` returns a `Portfolio`
-with:
-- `.name` and `.id` → the visible account number from
-  `[data-testid="card-numbers-{n}"]` (e.g., `508TI00000000000EUR`)
-- `[data-testid="card-type-{n}"]` → account type (`PEA`, `CTO`, etc.)
-- `.AccountCardSelector-module_assetNb_dr-TI` → asset count text (e.g., `20 actifs`)
-- `[data-testid="card-label-{n}"]` → account holder label
-
-The `Portfolio` model exposes the parsed values as `name`, `id`,
-`account_type`, `label`, and integer `asset_count` attributes. `name` and `id`
-refer to the same visible account number.
 
 #### Portfolio Types
 
@@ -282,6 +332,29 @@ refer to the same visible account number.
 |------|-------------|
 | `PEA` | Plan d'Épargne en Actions (French stock savings plan) |
 | `CTO` | Compte Titres Ordinaire (standard securities account) |
+
+### Transaction History (Orders)
+
+```python
+# One-shot snapshot: collects order events until the server goes quiet.
+orders = await client.list_transactions("508TI00000000000EUR")
+for order in orders:
+    print(order.isin, order.side, order.status)
+    for trade in order.trades:
+        print("  ", trade.date, trade.quantity, trade.price)
+
+# Streaming: yields each order.snapshot/order.update event as it arrives.
+async for order in client.stream_orders("508TI00000000000EUR"):
+    ...
+```
+
+`list_transactions()` wraps `stream_orders()` and returns orders keyed by
+`uuid` (last event wins). Each `Order` exposes the parsed payload fields
+(`side`, `order_type`, `status`, `isin`, `ticker`, quantities, prices,
+`fees_total`, ...) plus `trades` (list of `Trade`) and the untouched
+`raw` payload. `stream_orders()` stops after `settle_seconds` (default 5)
+without any new event, bounded by `max_seconds` (default 60); pass
+`settle_seconds=0` to disable the quiet-period stop.
 
 #### Redux Account Object
 
