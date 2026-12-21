@@ -356,6 +356,122 @@ async for order in client.stream_orders("508TI00000000000EUR"):
 without any new event, bounded by `max_seconds` (default 60); pass
 `settle_seconds=0` to disable the quiet-period stop.
 
+### Positions
+
+```python
+# One-shot snapshot: collects position events until the server goes quiet.
+positions = await client.list_positions("508TI00083376340EUR")
+for position in positions:
+    print(position.isin, position.ticker, position.quantity, position.valuation)
+
+# Streaming: yields each position.snapshot/position.update event as it arrives.
+async for position in client.stream_positions("508TI00083376340EUR"):
+    ...
+```
+
+`list_positions()` is delivered entirely by the portfolio WebSocket
+(`position.snapshot` / `position.update` / `position.destroy` events, the
+same feed the browser portfolio app consumes); the previous HTML scraping
+of `/fr/mon-compte/portefeuilles` has been removed. It wraps
+`stream_positions()` and returns positions keyed by their `key` (last
+event wins); `position.destroy` events remove positions. Each `Position`
+exposes `name`, `ticker`, `market`, `currency`, `quantity` (float — the
+payload carries `quantity.number` + `decimals`), `current_price`
+(`share.last`), `valuation`, `pru` (`average_price.number`), `gain_loss`
+(`forecast`), `gain_loss_percent` (`benchmark`), `weight`, plus `isin`,
+`portfolio` (account id), `instrument_id` (the payload `key`) and
+`ownership`. The same `settle_seconds`/`max_seconds` quiet-period rules
+as `stream_orders()` apply.
+
+#### Position Payload
+
+Each `position.snapshot`/`position.update` event carries a position
+object (real sample):
+
+```json
+{
+  "type": "cash",
+  "portfolio": "508TI00083376340EUR",
+  "share": {
+    "isin": "FR0014004L86",
+    "name": "Dassault Aviation",
+    "close": "351.600000000",
+    "last": "362.600000000",
+    "variation": 3.13,
+    "type": "stock",
+    "slug": "dassault-aviation-FR0014004L86-AM-EUR-XPAR",
+    "mic": "XPAR",
+    "market": {"mic": "XPAR", "name": "EURONEXT PARIS", "country": "FR"},
+    "sector": "Aéronautique Espace Armement",
+    "ticker": "AM",
+    "currency": "EUR",
+    "side": null,
+    "parity": null,
+    "portion": 1,
+    "expression": "currency",
+    "expiry_date": null,
+    "nominal_amount": 0.8,
+    "sinara": {"symbol": "E:AM", "exchange": "PAR"},
+    "change": 1
+  },
+  "quantity": {"number": 1, "decimals": 2},
+  "average_price": {"number": 288.85, "decimals": 3},
+  "average_variation": 25.53,
+  "valuation": "362.60",
+  "forecast": "73.75",
+  "weight": "6.07",
+  "benchmark": "25.53",
+  "key": "FR0014004L86-XPAR-EUR-cash",
+  "ownership": "holder"
+}
+```
+
+`position.destroy` events carry at least the position `key` and remove
+the matching position from the snapshot. Positions belonging to the demo
+account (portfolio id containing `508TI980`) are ignored.
+
+### Balance
+
+```python
+balance = await client.get_balance("508TI00085580824EUR")
+if balance is not None:
+    print(balance.cash_valuation, balance.total, balance.buying_power_cash)
+```
+
+`get_balance()` collects `balance.snapshot` / `balance.update` events over
+the same WebSocket session and returns the last one as a `Balance`
+(`portfolio`, `cash_valuation`, `portfolio_valuation`, `total`,
+`buying_power_cash`, `buying_power_srd`, `date_current`, `date_last`,
+`raw`), or `None` when no balance event arrived.
+
+#### Balance Payload
+
+Each `balance.snapshot`/`balance.update` event carries a balance object
+(real sample):
+
+```json
+{
+  "portfolio": "508TI00085580824EUR",
+  "date": {
+    "current": "21/12",
+    "current_date": "2026-12-21T17:03:02.537+01:00",
+    "last": "18/12",
+    "last_date": "2026-12-18T00:00:00.000+01:00"
+  },
+  "cash_valuation": {"current": 1832.26, "last": 1832.26, "variation": 0},
+  "portfolio_valuation": {"current": 0, "last": 0, "variation": 0},
+  "gain_or_loss": {"srd": {"current": 0, "last": 0, "variation": 0}},
+  "liquidation": {"current": 0, "last": 0, "variation": 0},
+  "buying_power": {"cash": 1832.26, "srd": 0},
+  "total": {"current": 1832.26, "last": 1832.26, "variation": 0}
+}
+```
+
+**Note on the `cash` capability**: `get_balance()` reports the aggregate
+account valuations only. The `cash` capability stays `False` because a
+per-currency cash breakdown endpoint has not been verified yet; the
+`balance.snapshot` payload does not expose cash per currency.
+
 #### Redux Account Object
 
 The React app stores portfolio data in Redux with this structure:

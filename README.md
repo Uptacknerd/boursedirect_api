@@ -144,6 +144,28 @@ the per-execution transaction history shown in the web app's "Transactions"
 tab. For live monitoring, use the `stream_orders()` async generator instead;
 it yields each order event as it arrives.
 
+### Positions and Balance
+
+```python
+async with BourseDirectClient() as client:
+    positions = await client.list_positions("508TI00083376340EUR")
+    for position in positions:
+        print(position.isin, position.ticker, position.quantity, position.valuation)
+
+    balance = await client.get_balance("508TI00085580824EUR")
+    if balance is not None:
+        print(balance.cash_valuation, balance.total)
+```
+
+`list_positions()` collects the `position.snapshot`/`position.update` events
+over the same portfolio WebSocket (the previous HTML scraping of the
+portfolio page has been removed); `position.destroy` events remove
+positions. For live monitoring, use the `stream_positions()` async generator.
+`get_balance()` returns the last `balance.snapshot`/`balance.update` event as
+a `Balance` (aggregate cash/portfolio valuations; the `cash` capability stays
+`False` until a per-currency cash endpoint is verified). See `API.md` for the
+full payload samples.
+
 ### Custom Configuration
 
 ```python

@@ -3,10 +3,11 @@
 from connectors_contract import Capabilities, TwoFactorMethod
 
 from .authentication import AuthenticationMixin
-from .portfolio import Order, Portfolio, PortfolioMixin, Position, Trade
+from .portfolio import Balance, Order, Portfolio, PortfolioMixin, Position, Trade
 from .sessions import SessionManagementMixin, SessionPersistenceError
 
 __all__ = [
+    "Balance",
     "BourseDirectClient",
     "Order",
     "Portfolio",

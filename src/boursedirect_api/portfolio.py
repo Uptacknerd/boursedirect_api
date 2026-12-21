@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-import re
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator
 
@@ -18,6 +17,9 @@ PORTFOLIO_SOCKET_URL = (
     "wss://www.boursedirect.fr/backend/portfolio/"
     "?EIO=3&transport=websocket"
 )
+
+DEMO_PORTFOLIO_MARKER = "508TI980"
+"""Portfolio id fragment identifying the demo account (ignored everywhere)."""
 
 
 def _as_float(value: Any) -> float | None:
@@ -54,7 +56,11 @@ class Portfolio:
 
 @dataclass
 class Position:
-    """A single position (holding) in a portfolio."""
+    """A single position (holding) in a portfolio.
+
+    Mirrors the ``position.snapshot`` / ``position.update`` Socket.IO
+    payloads sent by the Bourse Direct portfolio service.
+    """
 
     name: str
     """Instrument name, e.g. ``AXA``."""
@@ -68,11 +74,11 @@ class Position:
     currency: str
     """Currency, e.g. ``EUR``."""
 
-    quantity: int
-    """Number of shares/units held."""
+    quantity: float
+    """Number of shares/units held (fractional for some instruments)."""
 
     current_price: float
-    """Current market price per unit."""
+    """Current market price per unit (``share.last``)."""
 
     valuation: float
     """Total valuation (quantity × current_price)."""
@@ -88,6 +94,58 @@ class Position:
 
     weight: float
     """Weight of this position in the portfolio (0–100 %)."""
+
+    isin: str | None = None
+    """ISIN code of the instrument, e.g. ``FR0014004L86``."""
+
+    portfolio: str | None = None
+    """Portfolio (account) identifier the position belongs to."""
+
+    instrument_id: str | None = None
+    """Position key from the payload (``key``), e.g.
+    ``FR0014004L86-XPAR-EUR-cash``; used for upserts."""
+
+    ownership: str | None = None
+    """Ownership role, e.g. ``holder``."""
+
+    raw: dict[str, Any] = field(default_factory=dict, repr=False)
+    """Original Socket.IO payload, for fields not modelled above."""
+
+
+@dataclass
+class Balance:
+    """Cash and portfolio valuations of a portfolio.
+
+    Mirrors the ``balance.snapshot`` / ``balance.update`` Socket.IO
+    payloads sent by the Bourse Direct portfolio service.
+    """
+
+    portfolio: str
+    """Portfolio (account) identifier."""
+
+    cash_valuation: float | None = None
+    """Cash valuation (``cash_valuation.current``)."""
+
+    portfolio_valuation: float | None = None
+    """Securities valuation (``portfolio_valuation.current``)."""
+
+    total: float | None = None
+    """Total account value (``total.current``)."""
+
+    buying_power_cash: float | None = None
+    """Buying power in cash (``buying_power.cash``)."""
+
+    buying_power_srd: float | None = None
+    """Buying power in SRD (``buying_power.srd``)."""
+
+    date_current: str | None = None
+    """Current valuation date label, e.g. ``21/12``."""
+
+    date_last: str | None = None
+    """Previous valuation date label, e.g. ``18/12``."""
+
+    raw: dict[str, Any] = field(default_factory=dict, repr=False)
+    """Original Socket.IO payload, for fields not modelled above."""
 
 
 @dataclass
@@ -203,15 +261,31 @@ class Order:
 class PortfolioMixin(ClientCore):
     """Portfolio and position queries."""
 
-    async def list_portfolios(self) -> list[Portfolio]:
-        """Return trading accounts reported by the authenticated Socket.IO session.
+    async def _socket_session(
+        self,
+        portfolio_id: str,
+        *,
+        max_seconds: float,
+    ) -> AsyncIterator[tuple[str, Any]]:
+        """Run one authenticated portfolio WebSocket session.
 
-        Engine.IO v3 uses ``0`` for its open packet and ``2``/``3`` for
-        heartbeat ping/pong. Socket.IO event packets start with ``42``; the
-        server sends the ``authorized`` event after the namespace connects.
+        Performs the Engine.IO v3 handshake (``0`` open packet → send
+        ``40``, answer heartbeat ``2`` with ``3``), waits for the
+        Socket.IO ``authorized`` event, emits ``subscribe.all`` for
+        *portfolio_id* (exactly like the browser portfolio app), then
+        yields every subsequent ``42[...]`` event as a
+        ``(name, payload)`` tuple until the server closes the connection
+        or *max_seconds* elapse.
+
+        The caller consumes the async generator; cleanup (closing the
+        socket) happens when the generator is closed or exhausted.
+
+        Raises:
+            BourseDirectDataError: The server sent an ``error`` event,
+                the ``authorized`` payload was invalid, or the socket
+                closed before authorization completed.
         """
         headers = self._socket_headers()
-
         try:
             async with connect(
                 PORTFOLIO_SOCKET_URL,
@@ -219,29 +293,78 @@ class PortfolioMixin(ClientCore):
                 open_timeout=10,
                 close_timeout=2,
             ) as socket:
-                async with asyncio.timeout(15):
+                authorized = False
+                async with asyncio.timeout(max_seconds):
                     async for packet in socket:
                         if packet == "2":
                             await socket.send("3")
                             continue
                         if packet.startswith("0"):
-                            # Engine.IO open packet; connect the default Socket.IO namespace.
+                            # Engine.IO open packet; connect the default
+                            # Socket.IO namespace.
                             await socket.send("40")
                             continue
                         if packet == "40" or packet.startswith("40{"):
                             continue
-                        if packet.startswith("42"):
-                            event = json.loads(packet[2:])
-                            if (
-                                isinstance(event, list)
-                                and len(event) >= 2
-                                and event[0] == "authorized"
+                        if not packet.startswith("42"):
+                            continue
+                        event = json.loads(packet[2:])
+                        if not isinstance(event, list) or not event:
+                            continue
+                        name = event[0]
+                        if name == "error":
+                            raise BourseDirectDataError(
+                                f"Portfolio WebSocket returned an error: {event[1:]!r}"
+                            )
+                        if name == "authorized":
+                            if not isinstance(event[1], dict) or not isinstance(
+                                event[1].get("portfolios"), list
                             ):
-                                return self._parse_portfolios(event[1])
-                            if isinstance(event, list) and event and event[0] == "error":
                                 raise BourseDirectDataError(
-                                    f"Portfolio WebSocket returned an error: {event[1:]!r}"
+                                    "Portfolio WebSocket returned invalid account data"
                                 )
+                            # Hand the account list to the caller before
+                            # subscribing; the caller decides whether to
+                            # stop the session (list_portfolios) or keep
+                            # consuming events (orders/positions/balance).
+                            yield "authorized", event[1]
+                            # Socket.IO event packet: "42" + JSON array.
+                            await socket.send(
+                                "42"
+                                + json.dumps(
+                                    ["subscribe.all", portfolio_id],
+                                    separators=(",", ":"),
+                                )
+                            )
+                            authorized = True
+                            continue
+                        if not authorized:
+                            continue
+                        payload = event[1] if len(event) >= 2 else None
+                        yield name, payload
+                if not authorized:
+                    raise BourseDirectDataError(
+                        "Bourse Direct closed the portfolio WebSocket "
+                        "without an authorized event"
+                    )
+        except BourseDirectDataError:
+            raise
+        except (TimeoutError, ConnectionClosed, WebSocketException) as exc:
+            raise BourseDirectDataError(
+                "Could not communicate with the Bourse Direct portfolio WebSocket"
+            ) from exc
+
+    async def list_portfolios(self) -> list[Portfolio]:
+        """Return trading accounts reported by the authenticated Socket.IO session.
+
+        Engine.IO v3 uses ``0`` for its open packet and ``2``/``3`` for
+        heartbeat ping/pong. Socket.IO event packets start with ``42``; the
+        server sends the ``authorized`` event after the namespace connects.
+        """
+        try:
+            async for name, payload in self._socket_session("", max_seconds=15):
+                if name == "authorized":
+                    return self._parse_portfolios(payload)
         except BourseDirectDataError:
             raise
         except (TimeoutError, ConnectionClosed, WebSocketException) as exc:
@@ -290,77 +413,34 @@ class PortfolioMixin(ClientCore):
         Orders belonging to the demo account (portfolio id containing
         ``508TI980``, which the browser app ignores) are skipped.
         """
-        headers = self._socket_headers()
         try:
-            async with connect(
-                PORTFOLIO_SOCKET_URL,
-                additional_headers=headers,
-                open_timeout=10,
-                close_timeout=2,
-            ) as socket:
-                authorized = False
+            last_event = asyncio.get_running_loop().time()
+            async for name, payload in self._socket_session(
+                portfolio_id, max_seconds=max_seconds
+            ):
+                if name == "authorized":
+                    last_event = asyncio.get_running_loop().time()
+                    continue
+                if name in ("order.snapshot", "order.update"):
+                    if not isinstance(payload, dict):
+                        continue
+                    order = self._parse_order(payload)
+                    if order is None:
+                        continue
+                    last_event = asyncio.get_running_loop().time()
+                    yield order
+                    # Stop once the server has been quiet for
+                    # settle_seconds since the last event.
+                    if (
+                        settle_seconds
+                        and asyncio.get_running_loop().time() - last_event
+                        >= settle_seconds
+                    ):
+                        return
+                    continue
+                # Any other event (balance/position updates) keeps the
+                # connection alive but carries no order data.
                 last_event = asyncio.get_running_loop().time()
-                async with asyncio.timeout(max_seconds):
-                    async for packet in socket:
-                        if packet == "2":
-                            await socket.send("3")
-                            continue
-                        if packet.startswith("0"):
-                            # Engine.IO open packet; connect the default namespace.
-                            await socket.send("40")
-                            continue
-                        if packet == "40" or packet.startswith("40{"):
-                            continue
-                        if not packet.startswith("42"):
-                            continue
-                        event = json.loads(packet[2:])
-                        if not isinstance(event, list) or not event:
-                            continue
-                        name = event[0]
-                        if name == "error":
-                            raise BourseDirectDataError(
-                                f"Portfolio WebSocket returned an error: {event[1:]!r}"
-                            )
-                        if name == "authorized":
-                            if not isinstance(event[1], dict) or not isinstance(
-                                event[1].get("portfolios"), list
-                            ):
-                                raise BourseDirectDataError(
-                                    "Portfolio WebSocket returned invalid account data"
-                                )
-                            # Socket.IO event packet: "42" + JSON array.
-                            await socket.send(
-                                "42"
-                                + json.dumps(
-                                    ["subscribe.all", portfolio_id],
-                                    separators=(",", ":"),
-                                )
-                            )
-                            authorized = True
-                            last_event = asyncio.get_running_loop().time()
-                            continue
-                        if not authorized:
-                            continue
-                        if name in ("order.snapshot", "order.update"):
-                            if len(event) < 2 or not isinstance(event[1], dict):
-                                continue
-                            order = self._parse_order(event[1])
-                            if order is None:
-                                continue
-                            last_event = asyncio.get_running_loop().time()
-                            yield order
-                            # Stop once the server has been quiet for
-                            # settle_seconds since the last event.
-                            if (
-                                settle_seconds
-                                and asyncio.get_running_loop().time() - last_event
-                                >= settle_seconds
-                            ):
-                                return
-                            continue
-                        # Any other event (balance/position updates) keeps the
-                        # connection alive but carries no order data.
-                        last_event = asyncio.get_running_loop().time()
         except BourseDirectDataError:
             raise
         except (TimeoutError, ConnectionClosed, WebSocketException) as exc:
@@ -393,7 +473,7 @@ class PortfolioMixin(ClientCore):
         uuid = payload.get("uuid")
         if not isinstance(portfolio, str) or not isinstance(uuid, str):
             return None
-        if "508TI980" in portfolio:
+        if DEMO_PORTFOLIO_MARKER in portfolio:
             # Demo account, ignored by the browser app as well.
             return None
 
@@ -481,117 +561,272 @@ class PortfolioMixin(ClientCore):
             )
         return portfolios
 
-    async def list_positions(self, portfolio_id: str) -> list[Position]:
+    async def stream_positions(
+        self,
+        portfolio_id: str,
+        *,
+        settle_seconds: float = 5.0,
+        max_seconds: float = 60.0,
+    ) -> AsyncIterator[Position]:
+        """Stream position events for a portfolio over the Socket.IO service.
+
+        Connects to the portfolio WebSocket, waits for the ``authorized``
+        event, emits ``subscribe.all`` for *portfolio_id* (exactly like the
+        browser portfolio app), then yields a :class:`Position` for every
+        ``position.snapshot`` and ``position.update`` event the server
+        pushes.
+
+        The server pushes the known positions right after the subscription
+        and then only sends updates when a position changes. The generator
+        stops once *settle_seconds* have elapsed without any new event
+        (bounded by *max_seconds*), so it can be used both for an initial
+        snapshot fetch and for long-lived monitoring. Pass
+        ``settle_seconds=0`` to disable the quiet-period stop and rely on
+        *max_seconds* alone.
+
+        Positions belonging to the demo account (portfolio id containing
+        ``508TI980``, which the browser app ignores) are skipped.
+        """
+        try:
+            last_event = asyncio.get_running_loop().time()
+            async for name, payload in self._socket_session(
+                portfolio_id, max_seconds=max_seconds
+            ):
+                if name == "authorized":
+                    last_event = asyncio.get_running_loop().time()
+                    continue
+                if name in ("position.snapshot", "position.update"):
+                    if not isinstance(payload, dict):
+                        continue
+                    position = self._parse_position(payload)
+                    if position is None:
+                        continue
+                    last_event = asyncio.get_running_loop().time()
+                    yield position
+                    # Stop once the server has been quiet for
+                    # settle_seconds since the last event.
+                    if (
+                        settle_seconds
+                        and asyncio.get_running_loop().time() - last_event
+                        >= settle_seconds
+                    ):
+                        return
+                    continue
+                # Any other event (order/balance updates) keeps the
+                # connection alive but carries no position data.
+                last_event = asyncio.get_running_loop().time()
+        except BourseDirectDataError:
+            raise
+        except (TimeoutError, ConnectionClosed, WebSocketException) as exc:
+            raise BourseDirectDataError(
+                "Could not retrieve positions from the Bourse Direct WebSocket"
+            ) from exc
+
+    async def list_positions(
+        self,
+        portfolio_id: str,
+        *,
+        settle_seconds: float = 5.0,
+        max_seconds: float = 60.0,
+    ) -> list[Position]:
         """Return all positions for a given portfolio.
 
-        The portfolio page renders positions as HTML rows. This method
-        fetches the page and parses each ``.position-row`` element.
+        Positions are delivered by the portfolio Socket.IO service as
+        ``position.snapshot`` / ``position.update`` events (the same feed
+        the browser portfolio app consumes); the previous HTML scraping of
+        the portfolio page has been removed.
+
+        This wraps :meth:`stream_positions`: it collects position events
+        until the server goes quiet, then returns the positions keyed by
+        their ``key`` (last event wins, so ``position.update`` events
+        supersede earlier ``position.snapshot`` ones). ``position.destroy``
+        events remove positions.
 
         Parameters
         ----------
         portfolio_id:
             Portfolio identifier, e.g. ``508TI00000000000EUR``.
+        settle_seconds:
+            Quiet period after which collection stops (0 disables it).
+        max_seconds:
+            Hard upper bound on the WebSocket session duration.
         """
-        url = f"{self.BASE_URL}/fr/mon-compte/portefeuilles"
-        await asyncio.sleep(1.0)
-        resp = await self.session.get(url, headers={"Accept": "text/html"})
-        resp.raise_for_status()
-        html = resp.text
-
-        # Find the positions container for the given portfolio
-        # The page renders all portfolios; positions live inside
-        # <div class="position-row ..."> elements.
-        positions: list[Position] = []
-
-        # Regex patterns for extracting position data from each row
-        # Link: /api/instrument/redirect/{market}/{ticker}/{currency}
-        link_re = re.compile(r'/api/instrument/redirect/([^/]+)/([^/]+)/([^/]+)')
-        # Quantity: <strong>{n}</strong>
-        qty_re = re.compile(r'<strong>\s*(\d+)\s*</strong>')
-        # Current price: e.g. "47.00 EUR"
-        price_re = re.compile(r'([\d]+(?:[.,]\d+)?)\s*EUR')
-        # PRU: "PRU : 18.9807 €"
-        pru_re = re.compile(r'PRU\s*:\s*([\d]+(?:[.,]\d+)?)\s*€')
-        # Valuation: last large € value before gain/loss
-        # Gain/loss: "+224.15 €" or "-105.47 €"
-        gain_re = re.compile(r'([+-]?[\d]+(?:[.,]\d+)?)\s*€')
-        # Weight: "6%" or "<1%"
-        weight_re = re.compile(r'(\d+)%')
-
-        # Find all position rows
-        row_re = re.compile(r'<div[^>]*class="position-row[^"]*"[^>]*>(.*?)</div>\s*</div>\s*</div>', re.DOTALL)
-        for row_m in row_re.finditer(html):
-            row_html = row_m.group(1)
-
-            # Extract market/ticker/currency from link
-            link_m = link_re.search(row_html)
-            if not link_m:
+        positions: dict[str, Position] = {}
+        last_event = asyncio.get_running_loop().time()
+        async for name, payload in self._socket_session(
+            portfolio_id, max_seconds=max_seconds
+        ):
+            if name == "authorized":
+                last_event = asyncio.get_running_loop().time()
                 continue
-            market = link_m.group(1)
-            ticker = link_m.group(2)
-            currency = link_m.group(3).split('"')[0].split('>')[0]
+            if name in ("position.snapshot", "position.update"):
+                if isinstance(payload, dict):
+                    position = self._parse_position(payload)
+                    if position is not None:
+                        key = position.instrument_id or (
+                            f"{position.isin}-{position.market}-{position.currency}"
+                        )
+                        positions[key] = position
+                last_event = asyncio.get_running_loop().time()
+                # Stop once the server has been quiet for settle_seconds
+                # since the last position event.
+                if (
+                    settle_seconds
+                    and asyncio.get_running_loop().time() - last_event >= settle_seconds
+                ):
+                    break
+                continue
+            if name == "position.destroy":
+                if isinstance(payload, dict):
+                    key = payload.get("key")
+                    if isinstance(key, str):
+                        positions.pop(key, None)
+                last_event = asyncio.get_running_loop().time()
+                continue
+            # Any other event (order/balance updates) keeps the connection
+            # alive but carries no position data.
+            last_event = asyncio.get_running_loop().time()
+        return list(positions.values())
 
-            # Extract name - look for the instrument name in the row
-            # Pattern: text content between the link and the price
-            name_m = re.search(r'>([^<]{3,80})</[^>]*>[^>]*>[^>]*>([^<]{2,60})</', row_html)
-            if name_m:
-                name = name_m.group(2).strip()
-            else:
-                # Fallback: extract from text content
-                text_content = re.sub(r'<[^>]+>', ' ', row_html)
-                text_content = re.sub(r'\s+', ' ', text_content).strip()
-                # Name is typically the first meaningful text
-                name = ticker
+    async def get_balance(
+        self,
+        portfolio_id: str,
+        *,
+        settle_seconds: float = 5.0,
+        max_seconds: float = 60.0,
+    ) -> Balance | None:
+        """Return the cash/portfolio valuations of a portfolio.
 
-            # Extract quantity
-            qty_m = qty_re.search(row_html)
-            quantity = int(qty_m.group(1)) if qty_m else 0
+        Balances are delivered by the portfolio Socket.IO service as
+        ``balance.snapshot`` / ``balance.update`` events. This method
+        collects balance events until the server goes quiet and returns
+        the last one (``balance.update`` supersedes ``balance.snapshot``),
+        or ``None`` when the server pushed no balance event.
 
-            # Extract current price (first EUR value)
-            price_m = price_re.search(row_html)
-            current_price = (
-                float(price_m.group(1).replace(",", ".")) if price_m else 0.0
-            )
+        Note: this reports the aggregate valuations of the account. The
+        ``cash`` capability stays ``False`` because a per-currency cash
+        breakdown endpoint has not been verified yet.
+        """
+        balance: Balance | None = None
+        authorized = False
+        last_event = asyncio.get_running_loop().time()
+        async for name, payload in self._socket_session(
+            portfolio_id, max_seconds=max_seconds
+        ):
+            if name == "authorized":
+                authorized = True
+                last_event = asyncio.get_running_loop().time()
+                continue
+            if not authorized:
+                continue
+            if name in ("balance.snapshot", "balance.update"):
+                if not isinstance(payload, dict):
+                    continue
+                parsed = self._parse_balance(payload)
+                if parsed is None:
+                    continue
+                balance = parsed
+                last_event = asyncio.get_running_loop().time()
+                if (
+                    settle_seconds
+                    and asyncio.get_running_loop().time() - last_event
+                    >= settle_seconds
+                ):
+                    break
+                continue
+            # Any other event (order/position updates) keeps the
+            # connection alive but carries no balance data.
+            last_event = asyncio.get_running_loop().time()
+        return balance
 
-            # Extract PRU
-            pru_m = pru_re.search(row_html)
-            pru = float(pru_m.group(1).replace(",", ".")) if pru_m else 0.0
+    @staticmethod
+    def _parse_position(payload: dict[str, Any]) -> Position | None:
+        """Convert a ``position.snapshot``/``position.update`` payload.
 
-            # Extract gain/loss values - find all € values
-            gain_matches = gain_re.findall(row_html)
-            # Typically: PRU value, valuation, gain/loss
-            # Valuation is the second large value, gain/loss is the third
-            if len(gain_matches) >= 3:
-                valuation = float(gain_matches[-2].replace(",", "."))
-                gain_loss = float(gain_matches[-1].replace(",", "."))
-            elif len(gain_matches) >= 2:
-                valuation = float(gain_matches[-2].replace(",", "."))
-                gain_loss = 0.0
-            else:
-                valuation = current_price * quantity
-                gain_loss = 0.0
+        Returns ``None`` for payloads that belong to the demo account or
+        lack the minimum required fields.
+        """
+        portfolio = payload.get("portfolio")
+        if not isinstance(portfolio, str):
+            return None
+        if DEMO_PORTFOLIO_MARKER in portfolio:
+            # Demo account, ignored by the browser app as well.
+            return None
 
-            # Extract gain/loss percentage
-            gl_pct_m = re.search(r'([+-]?[\d,]+)\s*%\s*$', row_html)
-            gain_loss_percent = float(gl_pct_m.group(1).replace(',', '')) if gl_pct_m else 0.0
+        share = payload.get("share") if isinstance(payload.get("share"), dict) else {}
+        quantity = (
+            payload.get("quantity") if isinstance(payload.get("quantity"), dict) else {}
+        )
+        average_price = (
+            payload.get("average_price")
+            if isinstance(payload.get("average_price"), dict)
+            else {}
+        )
+        market = share.get("market") if isinstance(share.get("market"), dict) else {}
 
-            # Extract weight
-            weight_m = weight_re.search(row_html)
-            weight = float(weight_m.group(1)) if weight_m else 0.0
+        name = share.get("name")
+        ticker = share.get("ticker")
+        currency = share.get("currency")
+        if not isinstance(name, str) or not isinstance(ticker, str) or not isinstance(
+            currency, str
+        ):
+            return None
 
-            positions.append(
-                Position(
-                    name=name,
-                    ticker=ticker,
-                    market=market,
-                    currency=currency,
-                    quantity=quantity,
-                    current_price=current_price,
-                    valuation=valuation,
-                    pru=pru,
-                    gain_loss=gain_loss,
-                    gain_loss_percent=gain_loss_percent,
-                    weight=weight,
-                )
-            )
-        return positions
+        return Position(
+            name=name,
+            ticker=ticker,
+            market=str(share.get("mic") or market.get("mic") or ""),
+            currency=currency,
+            quantity=_as_float(quantity.get("number")) or 0.0,
+            current_price=_as_float(share.get("last")) or 0.0,
+            valuation=_as_float(payload.get("valuation")) or 0.0,
+            pru=_as_float(average_price.get("number")) or 0.0,
+            gain_loss=_as_float(payload.get("forecast")) or 0.0,
+            gain_loss_percent=_as_float(payload.get("benchmark")) or 0.0,
+            weight=_as_float(payload.get("weight")) or 0.0,
+            isin=share.get("isin"),
+            portfolio=portfolio,
+            instrument_id=payload.get("key"),
+            ownership=payload.get("ownership"),
+            raw=payload,
+        )
+
+    @staticmethod
+    def _parse_balance(payload: dict[str, Any]) -> Balance | None:
+        """Convert a ``balance.snapshot``/``balance.update`` payload.
+
+        Returns ``None`` for payloads that lack the portfolio identifier.
+        """
+        portfolio = payload.get("portfolio")
+        if not isinstance(portfolio, str):
+            return None
+
+        date = payload.get("date") if isinstance(payload.get("date"), dict) else {}
+        buying_power = (
+            payload.get("buying_power")
+            if isinstance(payload.get("buying_power"), dict)
+            else {}
+        )
+        cash = (
+            payload.get("cash_valuation")
+            if isinstance(payload.get("cash_valuation"), dict)
+            else {}
+        )
+        portfolio_val = (
+            payload.get("portfolio_valuation")
+            if isinstance(payload.get("portfolio_valuation"), dict)
+            else {}
+        )
+        total = payload.get("total") if isinstance(payload.get("total"), dict) else {}
+
+        return Balance(
+            portfolio=portfolio,
+            cash_valuation=_as_float(cash.get("current")),
+            portfolio_valuation=_as_float(portfolio_val.get("current")),
+            total=_as_float(total.get("current")),
+            buying_power_cash=_as_float(buying_power.get("cash")),
+            buying_power_srd=_as_float(buying_power.get("srd")),
+            date_current=date.get("current"),
+            date_last=date.get("last"),
+            raw=payload,
+        )

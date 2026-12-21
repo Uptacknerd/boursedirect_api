@@ -948,111 +948,221 @@ class TestListPortfolios:
 
 
 class TestListPositions:
-    """Test portfolio positions listing."""
+    """Test WebSocket-backed position listing (position.snapshot events)."""
 
-    _sample_html = """
-    <div class="position-row PositionDetails-module_positionRow_4EfWS">
-      <div class="PositionDetails-module_clickable_CY-8u">
-        <div class="PositionsConsolidated-module_positionConsolidated_CYw76">
-          <a href="/api/instrument/redirect/XPAR/CS/EUR">
-            <span>AXA</span>
-            <span>XPAR › CS</span>
-          </a>
-          <span>47.00 EUR</span>
-          <span>+2.04 %</span>
-        </div>
-        <div>
-          <strong>8</strong>
-          <span>PRU : 18.9807 €</span>
-          <span>+147.62 %</span>
-          <span>376.00 €</span>
-          <span>+224.15 €</span>
-          <span>5%</span>
-        </div>
-      </div>
-    </div>
-    <div class="position-row PositionDetails-module_positionRow_4EfWS">
-      <div class="PositionDetails-module_clickable_CY-8u">
-        <div class="PositionsConsolidated-module_positionConsolidated_CYw76">
-          <a href="/api/instrument/redirect/XPAR/EN/EUR">
-            <span>Bouygues SA</span>
-            <span>XPAR › EN</span>
-          </a>
-          <span>45.42 EUR</span>
-          <span>+3.51 %</span>
-        </div>
-        <div>
-          <strong>7</strong>
-          <span>PRU : 31.9786 €</span>
-          <span>+42.03 %</span>
-          <span>317.94 €</span>
-          <span>+94.09 €</span>
-          <span>4%</span>
-        </div>
-      </div>
-    </div>
-    """
+    _position_payload = {
+        "type": "cash",
+        "portfolio": "508TI00083376340EUR",
+        "share": {
+            "isin": "FR0014004L86",
+            "name": "Dassault Aviation",
+            "close": "351.600000000",
+            "last": "362.600000000",
+            "variation": 3.13,
+            "type": "stock",
+            "slug": "dassault-aviation-FR0014004L86-AM-EUR-XPAR",
+            "mic": "XPAR",
+            "market": {"mic": "XPAR", "name": "EURONEXT PARIS", "country": "FR"},
+            "sector": "Aéronautique Espace Armement",
+            "ticker": "AM",
+            "currency": "EUR",
+            "side": None,
+            "parity": None,
+            "portion": 1,
+            "expression": "currency",
+            "expiry_date": None,
+            "nominal_amount": 0.8,
+            "sinara": {"symbol": "E:AM", "exchange": "PAR"},
+            "change": 1,
+        },
+        "quantity": {"number": 1, "decimals": 2},
+        "average_price": {"number": 288.85, "decimals": 3},
+        "average_variation": 25.53,
+        "valuation": "362.60",
+        "forecast": "73.75",
+        "weight": "6.07",
+        "benchmark": "25.53",
+        "key": "FR0014004L86-XPAR-EUR-cash",
+        "ownership": "holder",
+    }
 
-    @pytest.mark.asyncio
-    async def test_list_positions_parses_rows(self):
-        client = BourseDirectClient()
-        response = MagicMock()
-        response.text = self._sample_html
-        response.raise_for_status = MagicMock()
+    @staticmethod
+    def _fake_socket(packets):
+        """Build a fake WebSocket yielding *packets* and recording sends."""
+        sent: list[str] = []
 
-        with patch("asyncio.sleep", new_callable=AsyncMock):
-            with patch.object(
-                client.session, "get", new_callable=AsyncMock, return_value=response
-            ) as mock_get:
-                positions = await client.list_positions("508TI00000000000EUR")
+        class FakeSocket:
+            async def __aenter__(self):
+                return self
 
-        assert len(positions) == 2
-        assert positions[0].ticker == "CS"
-        assert positions[0].market == "XPAR"
-        assert positions[0].currency == "EUR"
-        assert positions[0].quantity == 8
-        assert positions[0].current_price == 47.0
-        assert positions[0].valuation == 376.0
-        assert positions[0].pru == 18.9807
-        assert positions[0].gain_loss == 224.15
-        assert positions[0].weight == 5.0
-        assert positions[1].ticker == "EN"
-        assert positions[1].quantity == 7
-        assert "/fr/mon-compte/portefeuilles" in mock_get.call_args.args[0]
+            async def __aexit__(self, *exc):
+                return False
+
+            async def _iter(self):
+                for packet in packets:
+                    yield packet
+
+            def __aiter__(self):
+                return self._iter()
+
+            async def send(self, message):
+                sent.append(message)
+
+        return FakeSocket(), sent
+
+    @staticmethod
+    def _event(name, payload):
+        return "42" + json.dumps([name, payload])
 
     @pytest.mark.asyncio
-    async def test_list_positions_empty_page(self):
+    async def test_list_positions_parses_snapshot(self):
         client = BourseDirectClient()
-        response = MagicMock()
-        response.text = "<html><body>No positions</body></html>"
-        response.raise_for_status = MagicMock()
+        authorized = self._event("authorized", {"portfolios": []})
+        snapshot = self._event("position.snapshot", self._position_payload)
+        socket, sent = self._fake_socket(["0", "40{}", authorized, snapshot, "2"])
 
-        with patch("asyncio.sleep", new_callable=AsyncMock):
-            with patch.object(
-                client.session, "get", new_callable=AsyncMock, return_value=response
-            ):
-                positions = await client.list_positions("508TI00000000000EUR")
+        with patch("boursedirect_api.portfolio.connect") as mock_connect:
+            mock_connect.return_value = socket
+            positions = await client.list_positions(
+                "508TI00083376340EUR", settle_seconds=0.0, max_seconds=5
+            )
+
+        assert len(positions) == 1
+        pos = positions[0]
+        assert pos.name == "Dassault Aviation"
+        assert pos.ticker == "AM"
+        assert pos.market == "XPAR"
+        assert pos.currency == "EUR"
+        assert pos.quantity == 1.0
+        assert pos.current_price == 362.6
+        assert pos.valuation == 362.6
+        assert pos.pru == 288.85
+        assert pos.gain_loss == 73.75
+        assert pos.gain_loss_percent == 25.53
+        assert pos.weight == 6.07
+        # New contract fields.
+        assert pos.isin == "FR0014004L86"
+        assert pos.portfolio == "508TI00083376340EUR"
+        assert pos.instrument_id == "FR0014004L86-XPAR-EUR-cash"
+        assert pos.ownership == "holder"
+        # subscribe.all emitted right after authorization.
+        assert any(
+            message.startswith("42") and "subscribe.all" in message for message in sent
+        )
+
+    @pytest.mark.asyncio
+    async def test_list_positions_upserts_updates_by_key(self):
+        client = BourseDirectClient()
+        authorized = self._event("authorized", {"portfolios": []})
+        snapshot = self._event("position.snapshot", self._position_payload)
+        updated = self._event(
+            "position.update",
+            dict(self._position_payload, valuation="400.00", weight="7.00"),
+        )
+        socket, _ = self._fake_socket(["0", authorized, snapshot, updated])
+
+        with patch("boursedirect_api.portfolio.connect") as mock_connect:
+            mock_connect.return_value = socket
+            positions = await client.list_positions(
+                "508TI00083376340EUR", settle_seconds=0.0, max_seconds=5
+            )
+
+        assert len(positions) == 1
+        assert positions[0].valuation == 400.0
+        assert positions[0].weight == 7.0
+
+    @pytest.mark.asyncio
+    async def test_list_positions_handles_destroy(self):
+        client = BourseDirectClient()
+        other = dict(
+            self._position_payload,
+            key="OTHER-key",
+            share=dict(self._position_payload["share"], ticker="EN"),
+        )
+        authorized = self._event("authorized", {"portfolios": []})
+        snapshot = self._event("position.snapshot", self._position_payload)
+        snapshot2 = self._event("position.snapshot", other)
+        destroy = self._event(
+            "position.destroy", {"key": self._position_payload["key"]}
+        )
+        socket, _ = self._fake_socket(
+            ["0", authorized, snapshot, snapshot2, destroy, "2"]
+        )
+
+        with patch("boursedirect_api.portfolio.connect") as mock_connect:
+            mock_connect.return_value = socket
+            positions = await client.list_positions(
+                "508TI00083376340EUR", settle_seconds=0.0, max_seconds=5
+            )
+
+        assert len(positions) == 1
+        assert positions[0].ticker == "EN"
+
+    @pytest.mark.asyncio
+    async def test_list_positions_ignores_demo_account(self):
+        client = BourseDirectClient()
+        demo = dict(self._position_payload, portfolio="508TI980DEMOEUR")
+        authorized = self._event("authorized", {"portfolios": []})
+        snapshot = self._event("position.snapshot", demo)
+        socket, _ = self._fake_socket(["0", authorized, snapshot])
+
+        with patch("boursedirect_api.portfolio.connect") as mock_connect:
+            mock_connect.return_value = socket
+            positions = await client.list_positions(
+                "508TI00083376340EUR", settle_seconds=0.0, max_seconds=5
+            )
 
         assert positions == []
 
     @pytest.mark.asyncio
-    async def test_list_positions_raises_on_error(self):
+    async def test_list_positions_stops_after_silence(self):
         client = BourseDirectClient()
+        authorized = self._event("authorized", {"portfolios": []})
+        snapshot = self._event("position.snapshot", self._position_payload)
+        # A second snapshot after the settle window would be ignored.
+        socket, _ = self._fake_socket(["0", authorized, snapshot, snapshot])
 
-        with patch("asyncio.sleep", new_callable=AsyncMock):
-            with patch.object(
-                client.session,
-                "get",
-                new_callable=AsyncMock,
-                side_effect=httpx.HTTPStatusError(
-                    "Forbidden", request=MagicMock(), response=MagicMock(status_code=403)
-                ),
-            ):
-                with pytest.raises(httpx.HTTPStatusError):
-                    await client.list_positions("508TI00000000000EUR")
+        with patch("boursedirect_api.portfolio.connect") as mock_connect:
+            mock_connect.return_value = socket
+            positions = await client.list_positions(
+                "508TI00083376340EUR", settle_seconds=0.0, max_seconds=5
+            )
+
+        # settle_seconds=0 stops right after the first event.
+        assert len(positions) == 1
 
     @pytest.mark.asyncio
-    async def test_position_dataclass(self):
+    async def test_list_positions_raises_when_closed_without_authorization(self):
+        client = BourseDirectClient()
+        socket, _ = self._fake_socket(["0"])
+
+        with patch("boursedirect_api.portfolio.connect") as mock_connect:
+            mock_connect.return_value = socket
+            with pytest.raises(BourseDirectDataError):
+                await client.list_positions(
+                    "508TI00083376340EUR", settle_seconds=0.0, max_seconds=5
+                )
+
+    @pytest.mark.asyncio
+    async def test_stream_positions_yields_events(self):
+        client = BourseDirectClient()
+        authorized = self._event("authorized", {"portfolios": []})
+        snapshot = self._event("position.snapshot", self._position_payload)
+        socket, _ = self._fake_socket(["0", authorized, snapshot, "2"])
+
+        with patch("boursedirect_api.portfolio.connect") as mock_connect:
+            mock_connect.return_value = socket
+            positions = [
+                pos
+                async for pos in client.stream_positions(
+                    "508TI00083376340EUR", settle_seconds=0.0, max_seconds=5
+                )
+            ]
+
+        assert len(positions) == 1
+        assert positions[0].isin == "FR0014004L86"
+
+    def test_position_dataclass(self):
         p = Position(
             name="AXA",
             ticker="CS",
@@ -1070,6 +1180,151 @@ class TestListPositions:
         assert p.ticker == "CS"
         assert p.quantity == 8
         assert p.valuation == 376.0
+        # New optional fields default to None.
+        assert p.isin is None
+        assert p.portfolio is None
+        assert p.instrument_id is None
+        assert p.ownership is None
+
+
+class TestGetBalance:
+    """Test the balance.snapshot/balance.update WebSocket parser."""
+
+    _balance_payload = {
+        "portfolio": "508TI00085580824EUR",
+        "date": {
+            "current": "21/12",
+            "current_date": "2026-12-21T17:03:02.537+01:00",
+            "last": "18/12",
+            "last_date": "2026-12-18T00:00:00.000+01:00",
+        },
+        "cash_valuation": {"current": 1832.26, "last": 1832.26, "variation": 0},
+        "portfolio_valuation": {"current": 0, "last": 0, "variation": 0},
+        "gain_or_loss": {"srd": {"current": 0, "last": 0, "variation": 0}},
+        "liquidation": {"current": 0, "last": 0, "variation": 0},
+        "buying_power": {"cash": 1832.26, "srd": 0},
+        "total": {"current": 1832.26, "last": 1832.26, "variation": 0},
+    }
+
+    @staticmethod
+    def _fake_socket(packets):
+        sent: list[str] = []
+
+        class FakeSocket:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                return False
+
+            async def _iter(self):
+                for packet in packets:
+                    yield packet
+
+            def __aiter__(self):
+                return self._iter()
+
+            async def send(self, message):
+                sent.append(message)
+
+        return FakeSocket(), sent
+
+    @staticmethod
+    def _event(name, payload):
+        return "42" + json.dumps([name, payload])
+
+    @pytest.mark.asyncio
+    async def test_get_balance_parses_snapshot(self):
+        client = BourseDirectClient()
+        authorized = self._event("authorized", {"portfolios": []})
+        snapshot = self._event("balance.snapshot", self._balance_payload)
+        socket, sent = self._fake_socket(["0", "40{}", authorized, snapshot, "2"])
+
+        with patch("boursedirect_api.portfolio.connect") as mock_connect:
+            mock_connect.return_value = socket
+            balance = await client.get_balance(
+                "508TI00085580824EUR", settle_seconds=0.0, max_seconds=5
+            )
+
+        assert balance is not None
+        assert balance.portfolio == "508TI00085580824EUR"
+        assert balance.cash_valuation == 1832.26
+        assert balance.portfolio_valuation == 0.0
+        assert balance.total == 1832.26
+        assert balance.buying_power_cash == 1832.26
+        assert balance.date_current == "21/12"
+        assert balance.date_last == "18/12"
+        assert any(
+            message.startswith("42") and "subscribe.all" in message for message in sent
+        )
+
+    @pytest.mark.asyncio
+    async def test_get_balance_last_update_wins(self):
+        client = BourseDirectClient()
+        authorized = self._event("authorized", {"portfolios": []})
+        snapshot = self._event("balance.snapshot", self._balance_payload)
+        updated = self._event(
+            "balance.update",
+            dict(
+                self._balance_payload,
+                cash_valuation={"current": 2000.0, "last": 1832.26, "variation": 0},
+                total={"current": 2000.0, "last": 1832.26, "variation": 0},
+            ),
+        )
+        socket, _ = self._fake_socket(["0", authorized, snapshot, updated])
+
+        with patch("boursedirect_api.portfolio.connect") as mock_connect:
+            mock_connect.return_value = socket
+            balance = await client.get_balance(
+                "508TI00085580824EUR", settle_seconds=0.0, max_seconds=5
+            )
+
+        assert balance.cash_valuation == 2000.0
+        assert balance.total == 2000.0
+
+    @pytest.mark.asyncio
+    async def test_get_balance_returns_none_when_no_event(self):
+        client = BourseDirectClient()
+        authorized = self._event("authorized", {"portfolios": []})
+        socket, _ = self._fake_socket(["0", authorized])
+
+        with patch("boursedirect_api.portfolio.connect") as mock_connect:
+            mock_connect.return_value = socket
+            balance = await client.get_balance(
+                "508TI00085580824EUR", settle_seconds=0.0, max_seconds=5
+            )
+
+        assert balance is None
+
+    @pytest.mark.asyncio
+    async def test_get_balance_raises_when_closed_without_authorization(self):
+        client = BourseDirectClient()
+        socket, _ = self._fake_socket(["0"])
+
+        with patch("boursedirect_api.portfolio.connect") as mock_connect:
+            mock_connect.return_value = socket
+            with pytest.raises(BourseDirectDataError):
+                await client.get_balance(
+                    "508TI00085580824EUR", settle_seconds=0.0, max_seconds=5
+                )
+
+    def test_balance_dataclass(self):
+        from boursedirect_api.client import Balance
+
+        b = Balance(
+            portfolio="508TI00085580824EUR",
+            cash_valuation=1832.26,
+            portfolio_valuation=0.0,
+            total=1832.26,
+            buying_power_cash=1832.26,
+            buying_power_srd=0.0,
+            date_current="21/12",
+            date_last="18/12",
+        )
+        assert b.portfolio == "508TI00085580824EUR"
+        assert b.cash_valuation == 1832.26
+        assert b.total == 1832.26
+
 
 
 class TestCapabilities:

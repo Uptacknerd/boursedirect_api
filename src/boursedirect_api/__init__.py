@@ -14,8 +14,10 @@ from .exceptions import (
     BourseDirectStateError,
     SessionPersistenceError,
 )
+from .portfolio import Balance
 
 __all__ = [
+    "Balance",
     "BourseDirectAuthError",
     "BourseDirectClient",
     "BourseDirectDataError",
