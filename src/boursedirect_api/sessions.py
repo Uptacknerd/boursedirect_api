@@ -3,6 +3,7 @@
 import asyncio
 import json
 from http.cookiejar import Cookie
+from typing import Callable, Optional
 
 import keyring
 import keyring.errors
@@ -18,6 +19,36 @@ class SessionManagementMixin(ClientCore):
     def _keyring_service(self) -> str:
         return f"{self.KEYRING_SERVICE}:{self.branding}"
 
+    def set_keyring_transformer(
+        self,
+        encrypt: Optional[Callable[[str], str]] = None,
+        decrypt: Optional[Callable[[str], str]] = None,
+    ) -> None:
+        """Install envelope encryption for keyring deposits.
+
+        When set, values are passed through *encrypt* before
+        ``keyring.set_password`` and through *decrypt* after
+        ``keyring.get_password``, so the OS keyring only ever stores
+        ciphertext. Legacy plaintext entries are still readable when
+        *decrypt* falls back to returning the stored value unchanged.
+
+        Recommended in production: without a transformer, the ``BDSESSION``
+        session cookie is deposited in the OS keyring in plaintext (see
+        :meth:`_save_session`). The portfolio manager Django application
+        installs ``encrypt_for_keyring``/``decrypt_from_keyring`` from
+        ``trading_accounts.encryption``.
+        """
+        self._keyring_encrypt = encrypt
+        self._keyring_decrypt = decrypt
+
+    def _seal_for_keyring(self, payload: str) -> str:
+        encrypt = getattr(self, "_keyring_encrypt", None)
+        return encrypt(payload) if encrypt else payload
+
+    def _unseal_from_keyring(self, stored: str) -> str:
+        decrypt = getattr(self, "_keyring_decrypt", None)
+        return decrypt(stored) if decrypt else stored
+
     @staticmethod
     def _is_boursedirect_domain(domain: str) -> bool:
         normalized = domain.lstrip(".").lower()
@@ -26,6 +57,19 @@ class SessionManagementMixin(ClientCore):
         )
 
     async def _save_session(self) -> None:
+        """Persist the authenticated Bourse Direct cookies to the OS keyring.
+
+        By default the cookie payload (including the ``BDSESSION`` session
+        cookie) is stored in the OS keyring **in plaintext**. The OS keyring
+        is not a substitute for encryption: anyone or anything able to read
+        the user's keyring can recover a usable session token from it.
+
+        For production use, install an envelope-encryption transformer with
+        :meth:`set_keyring_transformer` so only ciphertext ever reaches the
+        keyring. The portfolio manager Django application already does this,
+        wiring ``trading_accounts.encryption.encrypt_for_keyring`` /
+        ``decrypt_from_keyring`` through ``set_keyring_transformer``.
+        """
         if self._username is None:
             raise SessionPersistenceError(
                 "Cannot save the Bourse Direct session without a username"
@@ -55,7 +99,7 @@ class SessionManagementMixin(ClientCore):
                 keyring.set_password,
                 self._keyring_service,
                 self._username,
-                json.dumps(cookies),
+                self._seal_for_keyring(json.dumps(cookies)),
             )
         except keyring.errors.KeyringError as exc:
             raise SessionPersistenceError(
@@ -78,7 +122,7 @@ class SessionManagementMixin(ClientCore):
         if stored is None:
             return False
 
-        cookie_data = json.loads(stored)
+        cookie_data = json.loads(self._unseal_from_keyring(stored))
         if not isinstance(cookie_data, list):
             raise BourseDirectDataError("Stored session data is invalid")
 

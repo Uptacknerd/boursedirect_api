@@ -582,6 +582,59 @@ class TestSessionManagement:
         assert not client.authenticated
 
     @pytest.mark.asyncio
+    async def test_keyring_transformer_seals_and_unseals_values(self):
+        client = BourseDirectClient()
+        client.set_keyring_transformer(
+            encrypt=lambda value: f"sealed:{value}",
+            decrypt=lambda value: value.removeprefix("sealed:"),
+        )
+
+        serialized_cookies = json.dumps(
+            [
+                {
+                    "name": "BDSESSION",
+                    "value": "sample-cookie-value",
+                    "domain": ".boursedirect.fr",
+                    "path": "/",
+                    "secure": True,
+                    "expires": None,
+                }
+            ]
+        )
+        with patch.object(
+            keyring, "get_password", return_value=f"sealed:{serialized_cookies}"
+        ):
+            restored = await client.restore_session("user@test.com")
+
+        assert restored
+        cookie = next(
+            cookie
+            for cookie in client.session.cookies.jar
+            if cookie.name == "BDSESSION"
+        )
+        assert cookie.value == "sample-cookie-value"
+
+    @pytest.mark.asyncio
+    async def test_save_session_uses_keyring_transformer(self):
+        client = BourseDirectClient()
+        client._username = "user@test.com"
+        client.session.cookies.set(
+            "BDSESSION", "sample-session-cookie", domain=".boursedirect.fr", path="/"
+        )
+        client.set_keyring_transformer(
+            encrypt=lambda value: f"sealed:{value}",
+            decrypt=lambda value: value.removeprefix("sealed:"),
+        )
+
+        with patch.object(keyring, "set_password") as set_password:
+            await client._save_session()
+
+        stored = set_password.call_args.args[2]
+        assert stored.startswith("sealed:")
+        # The transformer received the serialized cookies and wrapped them.
+        assert json.loads(stored.removeprefix("sealed:"))[0]["name"] == "BDSESSION"
+
+    @pytest.mark.asyncio
     async def test_restore_session_rejects_untrusted_cookie_domain(self):
         client = BourseDirectClient()
         stored_cookie = json.dumps(
@@ -770,128 +823,115 @@ class TestFullLoginFlow:
 
 
 class TestListPortfolios:
-    """Test portfolio listing endpoint."""
+    """Test portfolio listing over the Socket.IO service."""
 
-    _sample_html = """
-    <div id="cards-container">
-      <div class="AccountCardSelector-module_card_Zt5-8 card"
-           data-card="0"
-           data-id="508TI00000000000EUR"
-           data-testid="card-0">
-        <span class="AccountCardSelector-module_assetNb_dr-TI">20 actifs</span>
-        <span class="AccountCardSelector-module_accountType_4Vqxw"
-              data-testid="card-type-0">PEA</span>
-        <span class="AccountCardSelector-module_numbers_SY8Ef card-numbers"
-              data-testid="card-numbers-0">508TI00000000000EUR</span>
-        <span class="AccountCardSelector-module_accountLabel_n7GNk"
-              data-testid="card-label-0">MR DUPONT Jean</span>
-      </div>
-      <div class="AccountCardSelector-module_card_Zt5-8 card"
-           data-card="1"
-           data-id="508TI00000000001EUR"
-           data-testid="card-1">
-        <span class="AccountCardSelector-module_assetNb_dr-TI">0 actifs</span>
-        <span class="AccountCardSelector-module_accountType_4Vqxw"
-              data-testid="card-type-1">CTO</span>
-        <span class="AccountCardSelector-module_numbers_SY8Ef card-numbers"
-              data-testid="card-numbers-1">508TI00000000001EUR</span>
-        <span class="AccountCardSelector-module_accountLabel_n7GNk"
-              data-testid="card-label-1">MR DUPONT Jean</span>
-      </div>
-    </div>
-    """
+    _authorized_packet = "42" + json.dumps(
+        [
+            "authorized",
+            {
+                "portfolios": [
+                    {
+                        "id": "508TI00000000000EUR",
+                        "type": "PEA",
+                        "label": "MR DUPONT Jean",
+                    },
+                    {
+                        "id": "508TI00000000001EUR",
+                        "type": "CTO",
+                        "label": "MME DUPONT Marie",
+                    },
+                ]
+            },
+        ]
+    )
+
+    @staticmethod
+    def _fake_socket(packets):
+        """Build a fake WebSocket yielding *packets* and recording sends."""
+        sent: list[str] = []
+
+        class FakeSocket:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                return False
+
+            async def _iter(self):
+                for packet in packets:
+                    yield packet
+
+            def __aiter__(self):
+                return self._iter()
+
+            async def send(self, message):
+                sent.append(message)
+
+        return FakeSocket(), sent
 
     @pytest.mark.asyncio
-    async def test_list_portfolios_parses_cards(self):
+    async def test_list_portfolios_parses_authorized_event(self):
         client = BourseDirectClient()
-        response = MagicMock()
-        response.text = self._sample_html
-        response.raise_for_status = MagicMock()
+        socket, sent = self._fake_socket(
+            ["0", "40{}", self._authorized_packet]
+        )
 
-        with patch("asyncio.sleep", new_callable=AsyncMock):
-            with patch.object(
-                client.session, "get", new_callable=AsyncMock, return_value=response
-            ) as mock_get:
-                portfolios = await client.list_portfolios()
+        with patch("boursedirect_api.portfolio.connect") as mock_connect:
+            mock_connect.return_value = socket
+            portfolios = await client.list_portfolios()
 
         assert len(portfolios) == 2
         assert portfolios[0].id == "508TI00000000000EUR"
         assert portfolios[0].account_type == "PEA"
         assert portfolios[0].label == "MR DUPONT Jean"
-        assert portfolios[0].asset_count == 20
         assert portfolios[1].id == "508TI00000000001EUR"
         assert portfolios[1].account_type == "CTO"
-        assert portfolios[1].asset_count == 0
-        assert "/fr/mon-compte/portefeuilles" in mock_get.call_args.args[0]
+        # Engine.IO open packet triggers the namespace connect.
+        assert "40" in sent
 
     @pytest.mark.asyncio
-    async def test_list_portfolios_uses_card_number_as_name_and_id(self):
+    async def test_list_portfolios_empty_accounts(self):
         client = BourseDirectClient()
-        response = MagicMock()
-        response.text = """
-        <div id="cards-container">
-          <div class="card" data-testid="card-0">
-            <span class="asset-count">3 actifs</span>
-            <span data-testid="card-type-0">PEA</span>
-            <span data-testid="card-numbers-0">EXAMPLE-ACCOUNT-1</span>
-            <span data-testid="card-label-0">Example account holder</span>
-          </div>
-          <div class="card" data-id="LEGACY-ACCOUNT-2" data-testid="card-1">
-            <span class="asset-count">0 actifs</span>
-            <span data-testid="card-type-1">CTO</span>
-            <span data-testid="card-label-1">Example account holder</span>
-          </div>
-        </div>
-        """
-        response.raise_for_status = MagicMock()
+        packet = "42" + json.dumps(["authorized", {"portfolios": []}])
+        socket, _ = self._fake_socket(["0", packet])
 
-        with patch("asyncio.sleep", new_callable=AsyncMock):
-            with patch.object(
-                client.session, "get", new_callable=AsyncMock, return_value=response
-            ):
-                portfolios = await client.list_portfolios()
-
-        assert len(portfolios) == 2
-        assert portfolios[0].id == "EXAMPLE-ACCOUNT-1"
-        assert portfolios[0].name == "EXAMPLE-ACCOUNT-1"
-        assert portfolios[0].account_type == "PEA"
-        assert portfolios[0].label == "Example account holder"
-        assert portfolios[0].asset_count == 3
-        assert portfolios[1].id == "LEGACY-ACCOUNT-2"
-        assert portfolios[1].name == "LEGACY-ACCOUNT-2"
-        assert portfolios[1].account_type == "CTO"
-        assert portfolios[1].asset_count == 0
-
-    @pytest.mark.asyncio
-    async def test_list_portfolios_empty_page(self):
-        client = BourseDirectClient()
-        response = MagicMock()
-        response.text = "<html><body>No portfolios</body></html>"
-        response.raise_for_status = MagicMock()
-
-        with patch("asyncio.sleep", new_callable=AsyncMock):
-            with patch.object(
-                client.session, "get", new_callable=AsyncMock, return_value=response
-            ):
-                portfolios = await client.list_portfolios()
+        with patch("boursedirect_api.portfolio.connect") as mock_connect:
+            mock_connect.return_value = socket
+            portfolios = await client.list_portfolios()
 
         assert portfolios == []
 
     @pytest.mark.asyncio
-    async def test_list_portfolios_raises_on_error(self):
+    async def test_list_portfolios_raises_on_error_event(self):
         client = BourseDirectClient()
+        packet = "42" + json.dumps(["error", "unauthorized"])
+        socket, _ = self._fake_socket(["0", packet])
 
-        with patch("asyncio.sleep", new_callable=AsyncMock):
-            with patch.object(
-                client.session,
-                "get",
-                new_callable=AsyncMock,
-                side_effect=httpx.HTTPStatusError(
-                    "Forbidden", request=MagicMock(), response=MagicMock(status_code=403)
-                ),
-            ):
-                with pytest.raises(httpx.HTTPStatusError):
-                    await client.list_portfolios()
+        with patch("boursedirect_api.portfolio.connect") as mock_connect:
+            mock_connect.return_value = socket
+            with pytest.raises(BourseDirectDataError):
+                await client.list_portfolios()
+
+    @pytest.mark.asyncio
+    async def test_list_portfolios_raises_on_invalid_payload(self):
+        client = BourseDirectClient()
+        packet = "42" + json.dumps(["authorized", {"portfolios": "not-a-list"}])
+        socket, _ = self._fake_socket(["0", packet])
+
+        with patch("boursedirect_api.portfolio.connect") as mock_connect:
+            mock_connect.return_value = socket
+            with pytest.raises(BourseDirectDataError):
+                await client.list_portfolios()
+
+    @pytest.mark.asyncio
+    async def test_list_portfolios_raises_when_socket_closes(self):
+        client = BourseDirectClient()
+        socket, _ = self._fake_socket(["0"])
+
+        with patch("boursedirect_api.portfolio.connect") as mock_connect:
+            mock_connect.return_value = socket
+            with pytest.raises(BourseDirectDataError):
+                await client.list_portfolios()
 
     @pytest.mark.asyncio
     async def test_portfolio_dataclass(self):
@@ -1030,3 +1070,289 @@ class TestListPositions:
         assert p.ticker == "CS"
         assert p.quantity == 8
         assert p.valuation == 376.0
+
+
+class TestCapabilities:
+    """Test the connectors_contract capabilities descriptor."""
+
+    def test_broker_identifier(self):
+        client = BourseDirectClient()
+        assert client.broker == "boursedirect"
+
+    def test_capabilities_descriptor(self):
+        from connectors_contract import Capabilities, TwoFactorMethod
+
+        client = BourseDirectClient()
+        caps = client.capabilities
+        assert isinstance(caps, Capabilities)
+        assert caps.two_factor is True
+        assert TwoFactorMethod.TOTP in caps.two_factor_methods
+        assert TwoFactorMethod.SMS in caps.two_factor_methods
+        assert TwoFactorMethod.EMAIL in caps.two_factor_methods
+        assert caps.session_persistence is True
+        assert caps.multiple_accounts is True
+        assert caps.positions is True
+        # Delivered by the portfolio Socket.IO service (order.snapshot events).
+        assert caps.transactions is True
+        # Not yet verified against a stable endpoint (see TODO.md).
+        assert caps.cash is False
+        assert caps.portfolio_value_history is False
+
+    def test_capabilities_frozen(self):
+        client = BourseDirectClient()
+        caps = client.capabilities
+        with pytest.raises(Exception):
+            caps.positions = False  # type: ignore[misc]
+
+
+class TestParseOrder:
+    """Test conversion of order.snapshot/order.update payloads."""
+
+    _sample_payload = {
+        "uuid": "order-uuid-1",
+        "portfolio": "508TI00000000000EUR",
+        "side": "buy",
+        "type": "limit",
+        "status": "market.filled",
+        "share": {
+            "isin": "FR0000120073",
+            "name": "GROUPE CREDIT AGRICOLE",
+            "ticker": "AC",
+            "currency": "EUR",
+            "mic": "XPAR",
+            "market": {"mic": "XPAR", "name": "Euronext Paris"},
+        },
+        "quantity": {"ask": 10, "left": 0, "trade": 10},
+        "price": {"limit": 42.5, "stop": None},
+        "execution_price": 42.4,
+        "settlement": "cash",
+        "creation_date": "2024-01-15T09:00:00",
+        "validity_date": "2024-01-16T17:30:00",
+        "execution_date": "2024-01-15T09:05:00",
+        "trades": [
+            {
+                "date": "2024-01-15T09:05:00",
+                "quantity": "10",
+                "price": 42.4,
+                "avg_price": 42.4,
+                "market": {"mic": "XPAR", "name": "Euronext Paris"},
+            }
+        ],
+        "fees": {"amount": {"total": 4.2}},
+        "FCEPlusMinusValue": None,
+        "nature": "simple",
+        "is_cancellable": False,
+    }
+
+    def test_parse_full_payload(self):
+        from boursedirect_api.client import Order, Trade
+
+        order = BourseDirectClient._parse_order(self._sample_payload)
+        assert isinstance(order, Order)
+        assert order.uuid == "order-uuid-1"
+        assert order.portfolio == "508TI00000000000EUR"
+        assert order.side == "buy"
+        assert order.order_type == "limit"
+        assert order.status == "market.filled"
+        assert order.isin == "FR0000120073"
+        assert order.ticker == "AC"
+        assert order.currency == "EUR"
+        assert order.mic == "XPAR"
+        assert order.quantity_asked == 10
+        assert order.quantity_left == 0
+        assert order.quantity_traded == 10
+        assert order.limit_price == 42.5
+        assert order.execution_price == 42.4
+        assert order.settlement == "cash"
+        assert order.fees_total == 4.2
+        assert order.nature == "simple"
+        assert order.raw is self._sample_payload
+        assert len(order.trades) == 1
+        trade = order.trades[0]
+        assert isinstance(trade, Trade)
+        assert trade.quantity == 10.0
+        assert trade.price == 42.4
+        assert trade.market_mic == "XPAR"
+
+    def test_parse_skips_demo_account(self):
+        payload = dict(self._sample_payload, portfolio="508TI980DEMOEUR")
+        assert BourseDirectClient._parse_order(payload) is None
+
+    def test_parse_requires_uuid_and_portfolio(self):
+        assert BourseDirectClient._parse_order({"uuid": "x"}) is None
+        assert BourseDirectClient._parse_order({"portfolio": "y"}) is None
+        assert BourseDirectClient._parse_order({}) is None
+
+    def test_parse_tolerates_missing_sections(self):
+        order = BourseDirectClient._parse_order(
+            {"uuid": "u", "portfolio": "p"}
+        )
+        assert order is not None
+        assert order.trades == []
+        assert order.fees_total is None
+        assert order.quantity_asked is None
+        assert order.limit_price is None
+
+
+class TestStreamOrders:
+    """Test the order streaming generator over the Socket.IO service."""
+
+    _order_payload = {
+        "uuid": "order-uuid-1",
+        "portfolio": "508TI00000000000EUR",
+        "side": "sell",
+        "type": "market",
+        "status": "market.filled",
+        "share": {"isin": "FR0000120073", "name": "AC", "ticker": "AC", "currency": "EUR"},
+        "quantity": {"ask": 5, "left": 0, "trade": 5},
+        "trades": [
+            {"date": "2024-02-01T10:00:00", "quantity": 5, "price": 43.0}
+        ],
+    }
+
+    @staticmethod
+    def _fake_socket(packets):
+        sent: list[str] = []
+
+        class FakeSocket:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                return False
+
+            async def _iter(self):
+                for packet in packets:
+                    yield packet
+
+            def __aiter__(self):
+                return self._iter()
+
+            async def send(self, message):
+                sent.append(message)
+
+        return FakeSocket(), sent
+
+    @pytest.mark.asyncio
+    async def test_stream_orders_yields_parsed_orders(self):
+        client = BourseDirectClient()
+        authorized = "42" + json.dumps(["authorized", {"portfolios": []}])
+        snapshot = "42" + json.dumps(["order.snapshot", self._order_payload])
+        socket, sent = self._fake_socket(
+            ["0", "40{}", authorized, snapshot, "2"]
+        )
+
+        with patch("boursedirect_api.portfolio.connect") as mock_connect:
+            mock_connect.return_value = socket
+            orders = [
+                order
+                async for order in client.stream_orders(
+                    "508TI00000000000EUR", settle_seconds=0.0, max_seconds=5
+                )
+            ]
+
+        assert len(orders) == 1
+        assert orders[0].uuid == "order-uuid-1"
+        assert orders[0].side == "sell"
+        # subscribe.all emitted right after authorization.
+        assert any(
+            message.startswith("42") and "subscribe.all" in message for message in sent
+        )
+
+    @pytest.mark.asyncio
+    async def test_stream_orders_skips_demo_account(self):
+        client = BourseDirectClient()
+        demo_payload = dict(self._order_payload, portfolio="508TI980DEMOEUR")
+        authorized = "42" + json.dumps(["authorized", {"portfolios": []}])
+        snapshot = "42" + json.dumps(["order.snapshot", demo_payload])
+        socket, _ = self._fake_socket(["0", authorized, snapshot])
+
+        with patch("boursedirect_api.portfolio.connect") as mock_connect:
+            mock_connect.return_value = socket
+            orders = [
+                order
+                async for order in client.stream_orders(
+                    "508TI00000000000EUR", settle_seconds=0.0, max_seconds=5
+                )
+            ]
+
+        assert orders == []
+
+    @pytest.mark.asyncio
+    async def test_stream_orders_raises_on_error_event(self):
+        client = BourseDirectClient()
+        authorized = "42" + json.dumps(["authorized", {"portfolios": []}])
+        error = "42" + json.dumps(["error", "boom"])
+        socket, _ = self._fake_socket(["0", authorized, error])
+
+        with patch("boursedirect_api.portfolio.connect") as mock_connect:
+            mock_connect.return_value = socket
+            with pytest.raises(BourseDirectDataError):
+                async for _ in client.stream_orders(
+                    "508TI00000000000EUR", settle_seconds=0.0, max_seconds=5
+                ):
+                    pass
+
+    @pytest.mark.asyncio
+    async def test_list_transactions_upserts_by_uuid(self):
+        client = BourseDirectClient()
+        authorized = "42" + json.dumps(["authorized", {"portfolios": []}])
+        snapshot = "42" + json.dumps(["order.snapshot", self._order_payload])
+        updated = "42" + json.dumps(
+            [
+                "order.update",
+                dict(self._order_payload, status="market.cancel"),
+            ]
+        )
+        socket, _ = self._fake_socket(["0", authorized, snapshot, updated])
+
+        with patch("boursedirect_api.portfolio.connect") as mock_connect:
+            mock_connect.return_value = socket
+            orders = await client.list_transactions(
+                "508TI00000000000EUR", settle_seconds=0.0, max_seconds=5
+            )
+
+        assert len(orders) == 1
+        assert orders[0].uuid == "order-uuid-1"
+        # Last event wins.
+        assert orders[0].status == "market.cancel"
+
+
+class TestSecretRedactionInLogs:
+    """The BDSESSION cookie value must never appear in log output.
+
+    The connector currently emits no logging at all; this test locks that
+    property in so future logging additions cannot leak the session token.
+    """
+
+    COOKIE_VALUE = "sample-session-cookie"
+
+    @pytest.mark.asyncio
+    async def test_bdsession_cookie_not_logged_after_login(self, caplog):
+        import logging
+
+        client = BourseDirectClient()
+        client.session.cookies.set(
+            "BDSESSION", self.COOKIE_VALUE, domain=".boursedirect.fr", path="/"
+        )
+        response = mock_response({"status": "ok"})
+
+        with caplog.at_level(logging.DEBUG, logger="boursedirect_api"):
+            with patch("asyncio.sleep", new_callable=AsyncMock):
+                with patch.object(
+                    client.session,
+                    "get",
+                    new_callable=AsyncMock,
+                    return_value=mock_response(""),
+                ):
+                    with patch.object(
+                        client.session,
+                        "post",
+                        new_callable=AsyncMock,
+                        return_value=response,
+                    ):
+                        with patch.object(keyring, "set_password"):
+                            await client.login("user@test.com", "password123")
+
+        assert client.authenticated
+        assert self.COOKIE_VALUE not in caplog.text

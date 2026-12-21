@@ -2,8 +2,10 @@
 
 from .client import (
     BourseDirectClient,
+    Order,
     Portfolio,
     Position,
+    Trade,
 )
 from .exceptions import (
     BourseDirectAuthError,
@@ -19,8 +21,10 @@ __all__ = [
     "BourseDirectDataError",
     "BourseDirectError",
     "BourseDirectStateError",
+    "Order",
     "Portfolio",
     "Position",
     "SessionPersistenceError",
+    "Trade",
 ]
 __version__ = "0.1.0"

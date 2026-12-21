@@ -54,7 +54,9 @@ async def main():
 
         # Access authenticated endpoints
         sessions = await client.get_sessions()
-        print(sessions)
+        # Print only non-sensitive identifiers; the raw response may carry
+        # session details that should not end up in a terminal scrollback.
+        print([s.get("id") for s in sessions.get("sessions", [])])
 
 asyncio.run(main())
 ```
@@ -118,9 +120,29 @@ async with BourseDirectClient() as client:
         )
 ```
 
-`list_portfolios()` reads the account number and available card metadata
-(account type, holder label, and asset count) from the portfolio page. The
-account number is available as both `name` and `id`.
+`list_portfolios()` connects to Bourse Direct's Socket.IO portfolio service
+(`wss://www.boursedirect.fr/backend/portfolio/?EIO=3&transport=websocket`)
+using the authenticated session cookies and reads the `authorized` event.
+The account number is available as both `name` and `id`. The event does not
+include asset counts, so `asset_count` is `0`.
+
+### Transaction History
+
+```python
+async with BourseDirectClient() as client:
+    orders = await client.list_transactions("508TI00000000000EUR")
+    for order in orders:
+        print(order.isin, order.side, order.status)
+        for trade in order.trades:
+            print(trade.date, trade.quantity, trade.price)
+```
+
+`list_transactions()` subscribes to the portfolio WebSocket (`subscribe.all`)
+and collects the `order.snapshot`/`order.update` events until the server goes
+quiet. Each `Order` carries the parsed order fields plus a `trades` list —
+the per-execution transaction history shown in the web app's "Transactions"
+tab. For live monitoring, use the `stream_orders()` async generator instead;
+it yields each order event as it arrives.
 
 ### Custom Configuration
 
@@ -130,6 +152,31 @@ client = BourseDirectClient(branding="ginkgo")
 
 # Custom User-Agent
 client = BourseDirectClient(user_agent="CustomAgent/1.0")
+```
+
+## Capabilities
+
+The client advertises its supported features through the
+[`connectors_contract`](../../connectors-contract) `Capabilities`
+descriptor, so generic connector consumers can check what is available
+before calling an operation:
+
+```python
+from boursedirect_api import BourseDirectClient
+
+client = BourseDirectClient()
+print(client.broker)        # "boursedirect"
+print(client.capabilities)
+# Capabilities(
+#     two_factor=True,
+#     two_factor_methods=(TOTP, SMS, EMAIL),
+#     session_persistence=True,    # cookies stored in the system keyring
+#     multiple_accounts=True,      # PEA, CTO, ...
+#     positions=True,
+#     transactions=True,           # order.snapshot events over the portfolio WebSocket
+#     cash=False,                  # endpoint not yet verified
+#     portfolio_value_history=False,
+# )
 ```
 
 ## Error Handling
@@ -172,6 +219,7 @@ The client implements several measures to avoid being detected as a scraper:
 ## Technical Notes
 
 - Auth endpoints are under `https://www.boursedirect.fr/hub/auth/`
+- Portfolio accounts are sent over Socket.IO using Engine.IO v3
 - Session is maintained via cookies (no explicit tokens)
 - The login form is a React app loaded from `/apps/auth/production/auth.js`
 - Branding values: `boursedirect`, `ginkgo`, `epargne`, `assurance`
