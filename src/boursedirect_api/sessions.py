@@ -31,6 +31,12 @@ class SessionManagementMixin(ClientCore):
         ``keyring.get_password``, so the OS keyring only ever stores
         ciphertext. Legacy plaintext entries are still readable when
         *decrypt* falls back to returning the stored value unchanged.
+
+        Recommended in production: without a transformer, the ``BDSESSION``
+        session cookie is deposited in the OS keyring in plaintext (see
+        :meth:`_save_session`). The portfolio manager Django application
+        installs ``encrypt_for_keyring``/``decrypt_from_keyring`` from
+        ``trading_accounts.encryption``.
         """
         self._keyring_encrypt = encrypt
         self._keyring_decrypt = decrypt
@@ -51,6 +57,19 @@ class SessionManagementMixin(ClientCore):
         )
 
     async def _save_session(self) -> None:
+        """Persist the authenticated Bourse Direct cookies to the OS keyring.
+
+        By default the cookie payload (including the ``BDSESSION`` session
+        cookie) is stored in the OS keyring **in plaintext**. The OS keyring
+        is not a substitute for encryption: anyone or anything able to read
+        the user's keyring can recover a usable session token from it.
+
+        For production use, install an envelope-encryption transformer with
+        :meth:`set_keyring_transformer` so only ciphertext ever reaches the
+        keyring. The portfolio manager Django application already does this,
+        wiring ``trading_accounts.encryption.encrypt_for_keyring`` /
+        ``decrypt_from_keyring`` through ``set_keyring_transformer``.
+        """
         if self._username is None:
             raise SessionPersistenceError(
                 "Cannot save the Bourse Direct session without a username"

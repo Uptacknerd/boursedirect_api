@@ -1316,3 +1316,43 @@ class TestStreamOrders:
         assert orders[0].uuid == "order-uuid-1"
         # Last event wins.
         assert orders[0].status == "market.cancel"
+
+
+class TestSecretRedactionInLogs:
+    """The BDSESSION cookie value must never appear in log output.
+
+    The connector currently emits no logging at all; this test locks that
+    property in so future logging additions cannot leak the session token.
+    """
+
+    COOKIE_VALUE = "sample-session-cookie"
+
+    @pytest.mark.asyncio
+    async def test_bdsession_cookie_not_logged_after_login(self, caplog):
+        import logging
+
+        client = BourseDirectClient()
+        client.session.cookies.set(
+            "BDSESSION", self.COOKIE_VALUE, domain=".boursedirect.fr", path="/"
+        )
+        response = mock_response({"status": "ok"})
+
+        with caplog.at_level(logging.DEBUG, logger="boursedirect_api"):
+            with patch("asyncio.sleep", new_callable=AsyncMock):
+                with patch.object(
+                    client.session,
+                    "get",
+                    new_callable=AsyncMock,
+                    return_value=mock_response(""),
+                ):
+                    with patch.object(
+                        client.session,
+                        "post",
+                        new_callable=AsyncMock,
+                        return_value=response,
+                    ):
+                        with patch.object(keyring, "set_password"):
+                            await client.login("user@test.com", "password123")
+
+        assert client.authenticated
+        assert self.COOKIE_VALUE not in caplog.text

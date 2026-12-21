@@ -54,7 +54,9 @@ async def main():
 
         # Access authenticated endpoints
         sessions = await client.get_sessions()
-        print(sessions)
+        # Print only non-sensitive identifiers; the raw response may carry
+        # session details that should not end up in a terminal scrollback.
+        print([s.get("id") for s in sessions.get("sessions", [])])
 
 asyncio.run(main())
 ```
