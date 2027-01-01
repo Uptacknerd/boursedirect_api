@@ -4,7 +4,7 @@ from connectors_contract import Capabilities, TwoFactorMethod
 
 from .authentication import AuthenticationMixin
 from .portfolio import Balance, Order, Portfolio, PortfolioMixin, Position, Trade
-from .sessions import SessionManagementMixin, SessionPersistenceError
+from .sessions import SessionManagementMixin
 
 __all__ = [
     "Balance",
@@ -12,7 +12,6 @@ __all__ = [
     "Order",
     "Portfolio",
     "Position",
-    "SessionPersistenceError",
     "Trade",
 ]
 
@@ -50,6 +49,10 @@ class BourseDirectClient(
             multiple_accounts=True,
             positions=True,
             transactions=True,
+            # Both modes are achievable: BD pushes the full history over
+            # Socket.IO and "incremental" is implemented client-side by
+            # filtering trades by date (from_date/to_date).
+            transaction_sync_modes=("full", "incremental"),
             cash=False,
             portfolio_value_history=False,
             fractional_positions=False,

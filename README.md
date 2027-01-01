@@ -68,15 +68,14 @@ including `logout()`, are coroutines and must be awaited.
 ### Saving and Restoring Sessions
 
 The website maintains authentication in cookies rather than returning an
-explicit session token. The client saves Bourse Direct cookies to the system
-credential store through Python `keyring` after the final login response
-confirms success; passwords are not stored. Saving requires the `BDSESSION`
-cookie and a working keyring backend; the client reports an error rather than
-claiming success if persistence fails.
+explicit session token. The client keeps the authenticated cookies in
+`session_token`; application code owns secure persistence and passes them back
+with `set_session()`. Passwords are not stored by the client.
 
 ```python
 async with BourseDirectClient() as client:
-    if await client.restore_session("username"):
+    client.set_session(load_secure_session_token())
+    if client.authenticated:
         await client.verify_session()
     else:
         result = await client.login("username", "password")
@@ -86,12 +85,12 @@ async with BourseDirectClient() as client:
             await client.login_with_2fa(
                 "username", "password", "123456", method="totp"
             )
+    save_secure_session_token(client.session_token)
 ```
 
-`restore_session()` loads cookies locally and returns `False` when none are
-saved. Verify the restored session before using it, since the server may have
-expired it. `logout()` clears local cookies and removes the saved entry.
-Keyring requires a working operating-system credential-store backend.
+`export_session()` returns the cookies in the same shape accepted by
+`set_session()`. Verify a restored session before using it, since the server
+may have expired it. `logout()` clears local cookies and the in-memory token.
 
 ### Session Management
 
@@ -143,6 +142,13 @@ quiet. Each `Order` carries the parsed order fields plus a `trades` list —
 the per-execution transaction history shown in the web app's "Transactions"
 tab. For live monitoring, use the `stream_orders()` async generator instead;
 it yields each order event as it arrives.
+
+Both methods accept optional `from_date`/`to_date` keyword arguments
+(`datetime.date` or ISO date strings). Bourse Direct pushes the full order
+history, so filtering happens client-side: an order is kept when any of its
+trades falls within the inclusive window, and its `trades` list is trimmed
+to that window. This enables incremental transaction sync without extra
+broker round-trips.
 
 ### Positions and Balance
 
@@ -198,6 +204,7 @@ print(client.capabilities)
 #     transactions=True,           # order.snapshot events over the portfolio WebSocket
 #     cash=False,                  # endpoint not yet verified
 #     portfolio_value_history=False,
+#     transaction_sync_modes=("full", "incremental"),  # incremental filters trades client-side
 # )
 ```
 

@@ -9,12 +9,11 @@ close it with `async with BourseDirectClient() as client` or
 `await client.close()`.
 
 The site uses a cookie-based session rather than exposing an explicit session
-token. The client stores its Bourse Direct session cookies in the system
-credential store via Python `keyring` after login or successful 2FA validation.
-It requires the `BDSESSION` cookie to be present and reports an error if the
-cookie or keyring persistence is unavailable.
-Use `restore_session(username)` to load them and `verify_session()` to check
-that the restored session is still valid. `logout()` removes the saved entry.
+token. The client keeps authenticated cookies in `session_token`;
+`export_session()` returns them and `set_session()` restores them. Application
+code owns secure persistence. Use `verify_session()` to check that a restored
+session is still valid. `logout()` clears the local cookies and in-memory
+token.
 
 ## Authentication Flow
 

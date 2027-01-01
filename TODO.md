@@ -16,17 +16,18 @@
 
 ## Portfolio and account data
 
-### In progress
-
-- [ ] Verify a portfolio data endpoint if the rendered-page response does not contain the account cards
-
-### Backlog
-
 - [x] Implement portfolio listing from account-card HTML (account number, type, holder label, and asset count)
 - [x] Add CLI command to list portfolios
-- [ ] Add account balance endpoint
-- [ ] Add holdings/positions endpoint
+- [ ] Add per-currency cash breakdown endpoint (aggregate `get_balance()` exists via
+  `balance.snapshot`/`balance.update` events, but the `cash` capability stays `False`
+  until a stable per-currency endpoint is verified; then expose it as the contract's
+  `get_cash()`)
+- [x] Add holdings/positions endpoint (`list_positions` / `stream_positions` in `portfolio.py`)
 - [x] Add transaction history endpoint (order.snapshot/order.update events over the portfolio WebSocket)
+- [ ] Implement `get_portfolio_value()` (contract method; `portfolio_value_history`
+  capability currently `False`)
+- [ ] Expose `list_accounts()` as required by the `BrokerConnector` protocol (client
+  currently offers `list_portfolios()` only)
 
 ## Security and request handling
 

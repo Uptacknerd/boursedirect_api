@@ -1349,6 +1349,9 @@ class TestCapabilities:
         assert caps.positions is True
         # Delivered by the portfolio Socket.IO service (order.snapshot events).
         assert caps.transactions is True
+        # Both sync modes are achievable: BD pushes the full history and
+        # incremental filtering is done client-side by trade date.
+        assert caps.transaction_sync_modes == ("full", "incremental")
         # Not yet verified against a stable endpoint (see TODO.md).
         assert caps.cash is False
         assert caps.portfolio_value_history is False
@@ -1571,6 +1574,164 @@ class TestStreamOrders:
         assert orders[0].uuid == "order-uuid-1"
         # Last event wins.
         assert orders[0].status == "market.cancel"
+
+    @pytest.mark.asyncio
+    async def test_list_transactions_filters_trades_by_date_window(self):
+        import datetime
+
+        client = BourseDirectClient()
+        payload = dict(
+            self._order_payload,
+            trades=[
+                {"date": "2024-01-15T09:05:00", "quantity": 5, "price": 42.0},
+                {"date": "2024-02-01T10:00:00", "quantity": 5, "price": 43.0},
+                {"date": "2024-03-10T11:00:00", "quantity": 5, "price": 44.0},
+            ],
+        )
+        authorized = "42" + json.dumps(["authorized", {"portfolios": []}])
+        snapshot = "42" + json.dumps(["order.snapshot", payload])
+        socket, _ = self._fake_socket(["0", authorized, snapshot])
+
+        with patch("boursedirect_api.portfolio.connect") as mock_connect:
+            mock_connect.return_value = socket
+            orders = await client.list_transactions(
+                "508TI00000000000EUR",
+                settle_seconds=0.0,
+                max_seconds=5,
+                from_date=datetime.date(2024, 1, 1),
+                to_date="2024-02-29",
+            )
+
+        assert len(orders) == 1
+        # Trades outside the window are trimmed from the returned order.
+        assert [trade.date for trade in orders[0].trades] == [
+            "2024-01-15T09:05:00",
+            "2024-02-01T10:00:00",
+        ]
+
+    @pytest.mark.asyncio
+    async def test_list_transactions_excludes_orders_without_trade_in_window(self):
+        import datetime
+
+        client = BourseDirectClient()
+        in_window = dict(
+            self._order_payload,
+            uuid="order-in",
+            trades=[{"date": "2024-02-01T10:00:00", "quantity": 5, "price": 43.0}],
+        )
+        out_of_window = dict(
+            self._order_payload,
+            uuid="order-out",
+            trades=[{"date": "2023-06-01T10:00:00", "quantity": 5, "price": 40.0}],
+        )
+        authorized = "42" + json.dumps(["authorized", {"portfolios": []}])
+        packets = [
+            "0",
+            authorized,
+            "42" + json.dumps(["order.snapshot", in_window]),
+            "42" + json.dumps(["order.snapshot", out_of_window]),
+        ]
+        socket, _ = self._fake_socket(packets)
+
+        with patch("boursedirect_api.portfolio.connect") as mock_connect:
+            mock_connect.return_value = socket
+            orders = await client.list_transactions(
+                "508TI00000000000EUR",
+                settle_seconds=0.0,
+                max_seconds=5,
+                from_date=datetime.date(2024, 1, 1),
+            )
+
+        assert [order.uuid for order in orders] == ["order-in"]
+
+    @pytest.mark.asyncio
+    async def test_list_transactions_excludes_tradeless_orders_when_filtering(self):
+        import datetime
+
+        client = BourseDirectClient()
+        tradeless = dict(self._order_payload, uuid="order-no-trades", trades=[])
+        authorized = "42" + json.dumps(["authorized", {"portfolios": []}])
+        packets = [
+            "0",
+            authorized,
+            "42" + json.dumps(["order.snapshot", tradeless]),
+        ]
+        socket, _ = self._fake_socket(packets)
+
+        with patch("boursedirect_api.portfolio.connect") as mock_connect:
+            mock_connect.return_value = socket
+            orders = await client.list_transactions(
+                "508TI00000000000EUR",
+                settle_seconds=0.0,
+                max_seconds=5,
+                from_date=datetime.date(2024, 1, 1),
+            )
+        assert orders == []
+
+        # Without any filter, trade-less orders are kept (backward compat).
+        socket, _ = self._fake_socket(packets)
+        with patch("boursedirect_api.portfolio.connect") as mock_connect:
+            mock_connect.return_value = socket
+            orders = await client.list_transactions(
+                "508TI00000000000EUR", settle_seconds=0.0, max_seconds=5
+            )
+        assert [order.uuid for order in orders] == ["order-no-trades"]
+
+    @pytest.mark.asyncio
+    async def test_list_transactions_skips_unparseable_trade_dates(self):
+        import datetime
+
+        client = BourseDirectClient()
+        payload = dict(
+            self._order_payload,
+            trades=[
+                {"date": "not-a-date", "quantity": 5, "price": 42.0},
+                {"date": "", "quantity": 5, "price": 42.5},
+                {"date": "2024-02-01T10:00:00", "quantity": 5, "price": 43.0},
+            ],
+        )
+        authorized = "42" + json.dumps(["authorized", {"portfolios": []}])
+        snapshot = "42" + json.dumps(["order.snapshot", payload])
+        socket, _ = self._fake_socket(["0", authorized, snapshot])
+
+        with patch("boursedirect_api.portfolio.connect") as mock_connect:
+            mock_connect.return_value = socket
+            orders = await client.list_transactions(
+                "508TI00000000000EUR",
+                settle_seconds=0.0,
+                max_seconds=5,
+                from_date=datetime.date(2024, 1, 1),
+            )
+
+        assert len(orders) == 1
+        assert [trade.date for trade in orders[0].trades] == ["2024-02-01T10:00:00"]
+
+    @pytest.mark.asyncio
+    async def test_list_transactions_excludes_order_when_all_dates_unparseable(self):
+        import datetime
+
+        client = BourseDirectClient()
+        payload = dict(
+            self._order_payload,
+            trades=[
+                {"date": "not-a-date", "quantity": 5, "price": 42.0},
+                {"date": "", "quantity": 5, "price": 42.5},
+            ],
+        )
+        authorized = "42" + json.dumps(["authorized", {"portfolios": []}])
+        snapshot = "42" + json.dumps(["order.snapshot", payload])
+        socket, _ = self._fake_socket(["0", authorized, snapshot])
+
+        with patch("boursedirect_api.portfolio.connect") as mock_connect:
+            mock_connect.return_value = socket
+            orders = await client.list_transactions(
+                "508TI00000000000EUR",
+                settle_seconds=0.0,
+                max_seconds=5,
+                from_date=datetime.date(2024, 1, 1),
+            )
+
+        assert orders == []
 
 
 class TestSecretRedactionInLogs:

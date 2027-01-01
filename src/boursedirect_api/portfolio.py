@@ -1,8 +1,9 @@
 """Portfolio models and WebSocket-backed portfolio API mixin."""
 
 import asyncio
+import datetime
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, AsyncIterator
 
 import httpx
@@ -20,6 +21,58 @@ PORTFOLIO_SOCKET_URL = (
 
 DEMO_PORTFOLIO_MARKER = "508TI980"
 """Portfolio id fragment identifying the demo account (ignored everywhere)."""
+
+
+def _as_date(value: Any) -> datetime.date | None:
+    """Best-effort conversion of a date bound to ``datetime.date``.
+
+    Accepts ``datetime.date`` instances and ISO-8601 date strings (a full
+    ISO timestamp is truncated to its date part). Returns ``None`` for
+    anything else, including empty or unparseable values.
+    """
+    if isinstance(value, datetime.datetime):
+        return value.date()
+    if isinstance(value, datetime.date):
+        return value
+    if isinstance(value, str) and value.strip():
+        text = value.strip()
+        try:
+            return datetime.date.fromisoformat(text[:10])
+        except ValueError:
+            return None
+    return None
+
+
+def _trade_date(trade: Trade) -> datetime.date | None:
+    """Parse a trade's ISO execution date, or ``None`` when unparseable."""
+    return _as_date(trade.date)
+
+
+def _filter_order_by_date(
+    order: Order,
+    from_date: datetime.date | None,
+    to_date: datetime.date | None,
+) -> Order | None:
+    """Filter an order's trades to the inclusive ``[from_date, to_date]`` window.
+
+    Returns the order with ``trades`` trimmed to the window, or ``None``
+    when the order must be excluded: orders with no trades (a trade-less
+    order cannot be date-matched) and orders whose trades are all
+    unparseable are excluded whenever a filter is active.
+    """
+    kept: list[Trade] = []
+    for trade in order.trades:
+        trade_date = _trade_date(trade)
+        if trade_date is None:
+            continue
+        if from_date is not None and trade_date < from_date:
+            continue
+        if to_date is not None and trade_date > to_date:
+            continue
+        kept.append(trade)
+    if not kept:
+        return None
+    return replace(order, trades=kept)
 
 
 def _as_float(value: Any) -> float | None:
@@ -395,6 +448,8 @@ class PortfolioMixin(ClientCore):
         *,
         settle_seconds: float = 5.0,
         max_seconds: float = 60.0,
+        from_date: datetime.date | str | None = None,
+        to_date: datetime.date | str | None = None,
     ) -> AsyncIterator[Order]:
         """Stream order events for a portfolio over the Socket.IO service.
 
@@ -412,7 +467,18 @@ class PortfolioMixin(ClientCore):
 
         Orders belonging to the demo account (portfolio id containing
         ``508TI980``, which the browser app ignores) are skipped.
+
+        When *from_date* and/or *to_date* are given (``datetime.date`` or
+        ISO date strings), filtering happens client-side: an order is
+        yielded only if at least one of its trades falls within the
+        inclusive ``[from_date, to_date]`` window, and its ``trades`` list
+        is trimmed to the trades inside that window. Orders with no
+        trades, or whose trade dates are all unparseable, are excluded
+        while a filter is active.
         """
+        start = _as_date(from_date)
+        end = _as_date(to_date)
+        filtering = start is not None or end is not None
         try:
             last_event = asyncio.get_running_loop().time()
             async for name, payload in self._socket_session(
@@ -427,6 +493,10 @@ class PortfolioMixin(ClientCore):
                     order = self._parse_order(payload)
                     if order is None:
                         continue
+                    if filtering:
+                        order = _filter_order_by_date(order, start, end)
+                        if order is None:
+                            continue
                     last_event = asyncio.get_running_loop().time()
                     yield order
                     # Stop once the server has been quiet for
@@ -456,6 +526,11 @@ class PortfolioMixin(ClientCore):
         keyed by ``uuid`` (last event wins, so ``order.update`` events
         supersede earlier ``order.snapshot`` ones). Each order's ``trades``
         list is the per-execution transaction history.
+
+        Keyword arguments *from_date* and *to_date* (``datetime.date`` or
+        ISO date strings) filter client-side by trade date: only orders
+        with at least one trade inside the inclusive window are returned,
+        with their ``trades`` list trimmed to that window.
         """
         orders: dict[str, Order] = {}
         async for order in self.stream_orders(portfolio_id, **kwargs):
