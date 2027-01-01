@@ -46,7 +46,7 @@ class BourseDirectClient(
                 TwoFactorMethod.SMS,
                 TwoFactorMethod.EMAIL,
             ),
-            session_persistence=True,
+            session_persistence=False,
             multiple_accounts=True,
             positions=True,
             transactions=True,
