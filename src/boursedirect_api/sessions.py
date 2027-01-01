@@ -125,7 +125,6 @@ class SessionManagementMixin(ClientCore):
         """Logout and clear session."""
         url = self._auth_url("/logout")
         await asyncio.sleep(0.5)
-        username = self._username
         try:
             response = await self.session.post(url)
             response.raise_for_status()

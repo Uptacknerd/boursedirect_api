@@ -28,7 +28,7 @@ jobs:
           python -m pip install --upgrade pip
           # connectors-contract is not published on PyPI; install it from
           # GitHub at the commit the monorepo pins (kept in sync manually).
-          python -m pip install "git+https://github.com/Uptacknerd/connectors_contract.git@573da7f021a4326ddfa158be4419a4b2e844b85e"
+          python -m pip install "git+https://github.com/Uptacknerd/connectors_contract.git@d6df12c"
           python -m pip install -e ".[test]" ruff==0.17.6
       - name: Run unit tests
         run: python -m pytest

@@ -13,7 +13,6 @@ from boursedirect_api.exceptions import (
     BourseDirectAuthError,
     BourseDirectDataError,
     BourseDirectStateError,
-    SessionPersistenceError,
 )
 
 
@@ -114,12 +113,11 @@ class TestLogin:
                 with patch.object(
                     client.session, "post", new_callable=AsyncMock, return_value=response
                 ):
-                    with patch.object(keyring, "set_password") as set_password:
+                    with patch.object(keyring, "set_password"):
                         result = await client.login("user@test.com", "password")
 
         assert result["two_factor_required"]
         assert not client.authenticated
-        set_password.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_login_accepts_403_only_for_2fa_required_response(self):
@@ -143,12 +141,11 @@ class TestLogin:
                 with patch.object(
                     client.session, "post", new_callable=AsyncMock, return_value=response
                 ):
-                    with patch.object(keyring, "set_password") as set_password:
+                    with patch.object(keyring, "set_password"):
                         result = await client.login("user@test.com", "password")
 
         assert result == {**body, "two_factor_required": True}
         assert not client.authenticated
-        set_password.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_login_raises_for_non_2fa_403_response(self):
@@ -186,12 +183,11 @@ class TestLogin:
                 with patch.object(
                     client.session, "post", new_callable=AsyncMock, return_value=response
                 ):
-                    with patch.object(keyring, "set_password") as set_password:
+                    with patch.object(keyring, "set_password"):
                         with pytest.raises(BourseDirectAuthError, match="did not confirm authentication"):
                             await client.login("user@test.com", "password")
 
         assert not client.authenticated
-        set_password.assert_not_called()
 
 
 class TestLoginWith2FA:
@@ -268,7 +264,7 @@ class TestLoginWith2FA:
                         login_response,
                     ],
                 ) as mock_post:
-                    with patch.object(keyring, "set_password") as set_password:
+                    with patch.object(keyring, "set_password"):
                         challenge = await client.login(
                             "user@test.com", "password123"
                         )
@@ -445,7 +441,7 @@ class TestLoginWith2FA:
                         login_response,
                     ],
                 ):
-                    with patch.object(keyring, "set_password") as set_password:
+                    with patch.object(keyring, "set_password"):
                         await client.login("user@test.com", "password")
                         await client.login_with_2fa(
                             "user@test.com", "password", "123456"

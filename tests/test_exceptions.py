@@ -8,7 +8,6 @@ missing pending challenges, and username mismatches must be replaced by
 the dedicated classes below.
 """
 
-import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
