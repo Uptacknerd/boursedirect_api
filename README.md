@@ -54,7 +54,9 @@ async def main():
 
         # Access authenticated endpoints
         sessions = await client.get_sessions()
-        print(sessions)
+        # Print only non-sensitive identifiers; the raw response may carry
+        # session details that should not end up in a terminal scrollback.
+        print([s.get("id") for s in sessions.get("sessions", [])])
 
 asyncio.run(main())
 ```
@@ -66,15 +68,14 @@ including `logout()`, are coroutines and must be awaited.
 ### Saving and Restoring Sessions
 
 The website maintains authentication in cookies rather than returning an
-explicit session token. The client saves Bourse Direct cookies to the system
-credential store through Python `keyring` after the final login response
-confirms success; passwords are not stored. Saving requires the `BDSESSION`
-cookie and a working keyring backend; the client reports an error rather than
-claiming success if persistence fails.
+explicit session token. The client keeps the authenticated cookies in
+`session_token`; application code owns secure persistence and passes them back
+with `set_session()`. Passwords are not stored by the client.
 
 ```python
 async with BourseDirectClient() as client:
-    if await client.restore_session("username"):
+    client.set_session(load_secure_session_token())
+    if client.authenticated:
         await client.verify_session()
     else:
         result = await client.login("username", "password")
@@ -84,12 +85,12 @@ async with BourseDirectClient() as client:
             await client.login_with_2fa(
                 "username", "password", "123456", method="totp"
             )
+    save_secure_session_token(client.session_token)
 ```
 
-`restore_session()` loads cookies locally and returns `False` when none are
-saved. Verify the restored session before using it, since the server may have
-expired it. `logout()` clears local cookies and removes the saved entry.
-Keyring requires a working operating-system credential-store backend.
+`export_session()` returns the cookies in the same shape accepted by
+`set_session()`. Verify a restored session before using it, since the server
+may have expired it. `logout()` clears local cookies and the in-memory token.
 
 ### Session Management
 
@@ -118,9 +119,58 @@ async with BourseDirectClient() as client:
         )
 ```
 
-`list_portfolios()` reads the account number and available card metadata
-(account type, holder label, and asset count) from the portfolio page. The
-account number is available as both `name` and `id`.
+`list_portfolios()` connects to Bourse Direct's Socket.IO portfolio service
+(`wss://www.boursedirect.fr/backend/portfolio/?EIO=3&transport=websocket`)
+using the authenticated session cookies and reads the `authorized` event.
+The account number is available as both `name` and `id`. The event does not
+include asset counts, so `asset_count` is `0`.
+
+### Transaction History
+
+```python
+async with BourseDirectClient() as client:
+    orders = await client.list_transactions("508TI00000000000EUR")
+    for order in orders:
+        print(order.isin, order.side, order.status)
+        for trade in order.trades:
+            print(trade.date, trade.quantity, trade.price)
+```
+
+`list_transactions()` subscribes to the portfolio WebSocket (`subscribe.all`)
+and collects the `order.snapshot`/`order.update` events until the server goes
+quiet. Each `Order` carries the parsed order fields plus a `trades` list —
+the per-execution transaction history shown in the web app's "Transactions"
+tab. For live monitoring, use the `stream_orders()` async generator instead;
+it yields each order event as it arrives.
+
+Both methods accept optional `from_date`/`to_date` keyword arguments
+(`datetime.date` or ISO date strings). Bourse Direct pushes the full order
+history, so filtering happens client-side: an order is kept when any of its
+trades falls within the inclusive window, and its `trades` list is trimmed
+to that window. This enables incremental transaction sync without extra
+broker round-trips.
+
+### Positions and Balance
+
+```python
+async with BourseDirectClient() as client:
+    positions = await client.list_positions("508TI00083376340EUR")
+    for position in positions:
+        print(position.isin, position.ticker, position.quantity, position.valuation)
+
+    balance = await client.get_balance("508TI00085580824EUR")
+    if balance is not None:
+        print(balance.cash_valuation, balance.total)
+```
+
+`list_positions()` collects the `position.snapshot`/`position.update` events
+over the same portfolio WebSocket (the previous HTML scraping of the
+portfolio page has been removed); `position.destroy` events remove
+positions. For live monitoring, use the `stream_positions()` async generator.
+`get_balance()` returns the last `balance.snapshot`/`balance.update` event as
+a `Balance` (aggregate cash/portfolio valuations; the `cash` capability stays
+`False` until a per-currency cash endpoint is verified). See `API.md` for the
+full payload samples.
 
 ### Custom Configuration
 
@@ -130,6 +180,32 @@ client = BourseDirectClient(branding="ginkgo")
 
 # Custom User-Agent
 client = BourseDirectClient(user_agent="CustomAgent/1.0")
+```
+
+## Capabilities
+
+The client advertises its supported features through the
+[`connectors_contract`](../../connectors-contract) `Capabilities`
+descriptor, so generic connector consumers can check what is available
+before calling an operation:
+
+```python
+from boursedirect_api import BourseDirectClient
+
+client = BourseDirectClient()
+print(client.broker)        # "boursedirect"
+print(client.capabilities)
+# Capabilities(
+#     two_factor=True,
+#     two_factor_methods=(TOTP, SMS, EMAIL),
+#     session_persistence=True,    # cookies stored in the system keyring
+#     multiple_accounts=True,      # PEA, CTO, ...
+#     positions=True,
+#     transactions=True,           # order.snapshot events over the portfolio WebSocket
+#     cash=False,                  # endpoint not yet verified
+#     portfolio_value_history=False,
+#     transaction_sync_modes=("full", "incremental"),  # incremental filters trades client-side
+# )
 ```
 
 ## Error Handling
@@ -172,6 +248,7 @@ The client implements several measures to avoid being detected as a scraper:
 ## Technical Notes
 
 - Auth endpoints are under `https://www.boursedirect.fr/hub/auth/`
+- Portfolio accounts are sent over Socket.IO using Engine.IO v3
 - Session is maintained via cookies (no explicit tokens)
 - The login form is a React app loaded from `/apps/auth/production/auth.js`
 - Branding values: `boursedirect`, `ginkgo`, `epargne`, `assurance`

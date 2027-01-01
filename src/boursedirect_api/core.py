@@ -1,7 +1,7 @@
 """Shared HTTP transport and state for the API client mixins."""
 
 import asyncio
-from abc import ABC, abstractmethod
+from abc import ABC
 from typing import Any, Optional
 
 import httpx
@@ -14,8 +14,6 @@ class ClientCore(ABC):
 
     AUTH_PREFIX = "/hub/auth"
 
-    KEYRING_SERVICE = "boursedirect-api"
-
     DEFAULT_USER_AGENT = (
         "Mozilla/5.0 (X11; Linux x86_64) "
         "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -23,7 +21,10 @@ class ClientCore(ABC):
     )
 
     def __init__(
-        self, branding: str = "boursedirect", user_agent: Optional[str] = None
+        self,
+        branding: str = "boursedirect",
+        user_agent: Optional[str] = None,
+        session_token: list[dict[str, Any]] | None = None,
     ):
         self.session = httpx.AsyncClient(
             headers={
@@ -40,6 +41,9 @@ class ClientCore(ABC):
         self._authenticated = False
         self._two_factor_pending = False
         self._username: Optional[str] = None
+        self.session_token = session_token
+        if session_token:
+            self.set_session(session_token)
 
     async def __aexit__(self, *_: object) -> None:
         await self.close()
@@ -61,7 +65,3 @@ class ClientCore(ABC):
         resp.raise_for_status()
         result: dict[str, Any] = resp.json()
         return result
-
-    @abstractmethod
-    async def _save_session(self) -> None:
-        """Persist authenticated cookies for the current account."""

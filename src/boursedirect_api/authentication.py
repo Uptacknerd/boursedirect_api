@@ -87,8 +87,8 @@ class AuthenticationMixin(ClientCore):
                 raise BourseDirectAuthError(
                     "Bourse Direct did not confirm authentication"
                 )
-            await self._save_session()
             self._authenticated = True
+            self.session_token = self.export_session()
         return result
 
     async def login_with_2fa(
@@ -140,8 +140,8 @@ class AuthenticationMixin(ClientCore):
             )
 
         self._two_factor_pending = False
-        await self._save_session()
         self._authenticated = True
+        self.session_token = self.export_session()
         return result
 
     async def validate_totp(

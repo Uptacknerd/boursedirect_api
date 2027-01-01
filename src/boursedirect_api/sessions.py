@@ -1,22 +1,14 @@
-"""Session persistence and management mixin."""
+"""In-memory session management mixin."""
 
 import asyncio
-import json
 from http.cookiejar import Cookie
 
-import keyring
-import keyring.errors
-
 from .core import ClientCore
-from .exceptions import BourseDirectDataError, BourseDirectStateError, SessionPersistenceError
+from .exceptions import BourseDirectDataError
 
 
 class SessionManagementMixin(ClientCore):
-    """Keyring persistence and authenticated-session operations."""
-
-    @property
-    def _keyring_service(self) -> str:
-        return f"{self.KEYRING_SERVICE}:{self.branding}"
+    """Authenticated-session operations backed by an in-memory token."""
 
     @staticmethod
     def _is_boursedirect_domain(domain: str) -> bool:
@@ -25,63 +17,27 @@ class SessionManagementMixin(ClientCore):
             ".boursedirect.fr"
         )
 
-    async def _save_session(self) -> None:
-        if self._username is None:
-            raise SessionPersistenceError(
-                "Cannot save the Bourse Direct session without a username"
-            )
-
-        cookies = [
+    def export_session(self) -> list[dict[str, object]]:
+        """Export the current Bourse Direct cookies for application storage."""
+        return [
             {
                 "name": cookie.name,
                 "value": cookie.value,
                 "domain": cookie.domain,
                 "path": cookie.path,
-                "secure": cookie.secure,
+                "secure": bool(cookie.secure),
                 "expires": cookie.expires,
             }
             for cookie in self.session.cookies.jar
             if cookie.name != "branding"
             and self._is_boursedirect_domain(cookie.domain)
         ]
-        if not any(cookie["name"] == "BDSESSION" for cookie in cookies):
-            raise SessionPersistenceError(
-                "Bourse Direct did not provide a BDSESSION cookie; "
-                "the session cannot be saved"
-            )
 
-        try:
-            await asyncio.to_thread(
-                keyring.set_password,
-                self._keyring_service,
-                self._username,
-                json.dumps(cookies),
-            )
-        except keyring.errors.KeyringError as exc:
-            raise SessionPersistenceError(
-                "Could not save the Bourse Direct session in the system keyring"
-            ) from exc
-
-    async def restore_session(self, username: str) -> bool:
-        """Restore saved Bourse Direct cookies for *username* from the keyring.
-
-        Returns ``False`` when no saved session exists. A restored session
-        should be checked with :meth:`verify_session` before use.
-        """
-        account = username.strip()
-        if not account:
-            raise BourseDirectStateError("username must not be empty")
-
-        stored = await asyncio.to_thread(
-            keyring.get_password, self._keyring_service, account
-        )
-        if stored is None:
-            return False
-
-        cookie_data = json.loads(stored)
+    def set_session(self, session_token: list[dict[str, object]]) -> bool:
+        """Restore cookies previously exported by :meth:`export_session`."""
+        cookie_data = session_token
         if not isinstance(cookie_data, list):
             raise BourseDirectDataError("Stored session data is invalid")
-
         cookies: list[Cookie] = []
         for item in cookie_data:
             if not isinstance(item, dict):
@@ -136,18 +92,9 @@ class SessionManagementMixin(ClientCore):
         )
         for cookie in cookies:
             self.session.cookies.jar.set_cookie(cookie)
-        self._username = account
+        self.session_token = session_token
         self._authenticated = bool(cookies)
         return self._authenticated
-
-    async def _delete_saved_session(self, username: str) -> None:
-        stored = await asyncio.to_thread(
-            keyring.get_password, self._keyring_service, username
-        )
-        if stored is not None:
-            await asyncio.to_thread(
-                keyring.delete_password, self._keyring_service, username
-            )
 
     async def verify_session(self) -> dict:
         """Verify current session."""
@@ -155,7 +102,7 @@ class SessionManagementMixin(ClientCore):
             "/verify", {"branding": self.branding}, delay=0.5
         )
         if self._authenticated:
-            await self._save_session()
+            self.session_token = self.export_session()
         return result
 
     async def get_sessions(self) -> dict:
@@ -178,7 +125,6 @@ class SessionManagementMixin(ClientCore):
         """Logout and clear session."""
         url = self._auth_url("/logout")
         await asyncio.sleep(0.5)
-        username = self._username
         try:
             response = await self.session.post(url)
             response.raise_for_status()
@@ -186,8 +132,7 @@ class SessionManagementMixin(ClientCore):
             self.session.cookies.clear()
             self._authenticated = False
             self._username = None
-            if username is not None:
-                await self._delete_saved_session(username)
+            self.session_token = None
 
     @property
     def authenticated(self) -> bool:

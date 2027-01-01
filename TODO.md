@@ -16,17 +16,18 @@
 
 ## Portfolio and account data
 
-### In progress
-
-- [ ] Verify a portfolio data endpoint if the rendered-page response does not contain the account cards
-
-### Backlog
-
 - [x] Implement portfolio listing from account-card HTML (account number, type, holder label, and asset count)
 - [x] Add CLI command to list portfolios
-- [ ] Add account balance endpoint
-- [ ] Add holdings/positions endpoint
-- [ ] Add transaction history endpoint
+- [ ] Add per-currency cash breakdown endpoint (aggregate `get_balance()` exists via
+  `balance.snapshot`/`balance.update` events, but the `cash` capability stays `False`
+  until a stable per-currency endpoint is verified; then expose it as the contract's
+  `get_cash()`)
+- [x] Add holdings/positions endpoint (`list_positions` / `stream_positions` in `portfolio.py`)
+- [x] Add transaction history endpoint (order.snapshot/order.update events over the portfolio WebSocket)
+- [ ] Implement `get_portfolio_value()` (contract method; `portfolio_value_history`
+  capability currently `False`)
+- [ ] Expose `list_accounts()` as required by the `BrokerConnector` protocol (client
+  currently offers `list_portfolios()` only)
 
 ## Security and request handling
 
@@ -58,3 +59,11 @@
 - A captured browser login request shows the body uses `redirect: null` (not an empty string or a hardcoded path) and headers `Accept-Language: fr-FR,fr;q=0.9` + `Priority: u=1, i`. The client now matches this shape.
 - `GET /fr/login` sets `BDSESSION` (plus F5 BIG-IP ASM WAF cookies `TS01e0816e`/`TSc774ec57027`). The login POST loads this page first to collect cookies. Missing cookies may cause a 403, while a JSON `error` containing `2FA required` is a valid 2FA challenge; distinguish them by the response body.
 - The site uses AtInternet for analytics (may need to handle consent cookies)
+
+
+## Quality control - 2027-01-01
+
+- [ ] Reduce priority complexity: `_parse_position` (19), `_socket_session` (18), `_parse_order` (15), `stream_orders` (13), `list_positions` (12).
+- [ ] Split `src/boursedirect_api/portfolio.py` (909 lines): parsing, WebSocket handling, and portfolio requests are currently mixed.
+- [ ] Simplify the large `test_parse_full_payload` (25) and `test_list_positions_parses_snapshot` (18) tests.
+- [x] Ruff and Vulture pass locally; no unused imports or significant dead code were detected.

@@ -1,14 +1,18 @@
 """Public Bourse Direct API client composed from focused mixins."""
 
+from connectors_contract import Capabilities, TwoFactorMethod
+
 from .authentication import AuthenticationMixin
-from .portfolio import Portfolio, PortfolioMixin, Position
-from .sessions import SessionManagementMixin, SessionPersistenceError
+from .portfolio import Balance, Order, Portfolio, PortfolioMixin, Position, Trade
+from .sessions import SessionManagementMixin
 
 __all__ = [
+    "Balance",
     "BourseDirectClient",
+    "Order",
     "Portfolio",
     "Position",
-    "SessionPersistenceError",
+    "Trade",
 ]
 
 
@@ -22,6 +26,38 @@ class BourseDirectClient(
     - Respects cookies for session management
     - Adds small delays between requests
     """
+
+    broker = "boursedirect"
+    """Broker identifier (``connectors_contract`` convention)."""
+
+    @property
+    def capabilities(self) -> Capabilities:
+        """What this connector supports (``connectors_contract``).
+
+        Transactions are delivered by the portfolio Socket.IO service
+        (``order.snapshot``/``order.update`` events with per-execution
+        ``trades``). Cash is not yet verified against a stable endpoint.
+        """
+        return Capabilities(
+            two_factor=True,
+            two_factor_methods=(
+                TwoFactorMethod.TOTP,
+                TwoFactorMethod.SMS,
+                TwoFactorMethod.EMAIL,
+            ),
+            session_persistence=False,
+            multiple_accounts=True,
+            positions=True,
+            transactions=True,
+            # Both modes are achievable: BD pushes the full history over
+            # Socket.IO and "incremental" is implemented client-side by
+            # filtering trades by date (from_date/to_date).
+            transaction_sync_modes=("full", "incremental"),
+            cash=False,
+            portfolio_value_history=False,
+            fractional_positions=False,
+            currency_decimal_places=2,
+        )
 
     async def __aenter__(self) -> "BourseDirectClient":
         return self
