@@ -1,5 +1,7 @@
 """Portfolio models and WebSocket-backed portfolio API mixin."""
 
+from __future__ import annotations
+
 import asyncio
 import datetime
 import json
