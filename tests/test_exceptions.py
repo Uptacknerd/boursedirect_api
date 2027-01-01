@@ -229,63 +229,6 @@ class TestLoginWith2FARaisesTypedErrors:
         assert not client.authenticated
 
 
-class TestRestoreSessionRaisesTypedErrors:
-    """restore_session() input and data failures raise typed exceptions."""
-
-    @pytest.mark.asyncio
-    async def test_empty_username_raises_state_error(self):
-        client = BourseDirectClient()
-
-        with pytest.raises(BourseDirectStateError, match="username must not be empty"):
-            await client.restore_session("   ")
-
-    @pytest.mark.asyncio
-    async def test_invalid_stored_session_data_raises_data_error(self):
-        client = BourseDirectClient()
-        stored_cookie = json.dumps(
-            [
-                {
-                    "name": "session",
-                    "value": "sample-cookie-value",
-                    "domain": "evilboursedirect.fr",
-                    "path": "/",
-                    "secure": True,
-                    "expires": None,
-                }
-            ]
-        )
-
-        with patch.object(keyring, "get_password", return_value=stored_cookie):
-            with pytest.raises(
-                BourseDirectDataError, match="Stored session data is invalid"
-            ):
-                await client.restore_session("user@test.com")
-
-        assert not client.authenticated
-
-
-class TestSessionPersistenceErrorBehavior:
-    """SessionPersistenceError keeps its name but joins the hierarchy."""
-
-    @pytest.mark.asyncio
-    async def test_missing_bdsession_cookie_raises_session_persistence_error(self):
-        client = BourseDirectClient()
-        client._username = "user@test.com"
-        response = mock_response({"status": "ok"})
-
-        with patch("asyncio.sleep", new_callable=AsyncMock):
-            with patch.object(
-                client.session, "get", new_callable=AsyncMock, return_value=mock_response("")
-            ):
-                with patch.object(
-                    client.session, "post", new_callable=AsyncMock, return_value=response
-                ):
-                    with pytest.raises(SessionPersistenceError):
-                        await client.login("user@test.com", "password")
-
-    def test_session_persistence_error_is_catchable_as_connector_error(self):
-        with pytest.raises(ConnectorError):
-            raise SessionPersistenceError("sample failure")
 
 
 class TestTwoFactorHelpersRaiseTypedErrors:

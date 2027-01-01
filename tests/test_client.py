@@ -172,40 +172,6 @@ class TestLogin:
                         await client.login("user@test.com", "password")
 
     @pytest.mark.asyncio
-    async def test_login_saves_session_cookies_without_password(self):
-        client = BourseDirectClient()
-        client.session.cookies.set(
-            "BDSESSION", "sample-cookie-value", domain=".boursedirect.fr", path="/"
-        )
-        response = mock_response({"status": "ok"})
-
-        with patch("asyncio.sleep", new_callable=AsyncMock):
-            with patch.object(
-                client.session, "get", new_callable=AsyncMock, return_value=mock_response("")
-            ):
-                with patch.object(
-                    client.session, "post", new_callable=AsyncMock, return_value=response
-                ):
-                    with patch.object(keyring, "set_password") as set_password:
-                        await client.login("user@test.com", "password123")
-
-        set_password.assert_called_once()
-        service, account, stored = set_password.call_args.args
-        assert service == "boursedirect-api:boursedirect"
-        assert account == "user@test.com"
-        assert json.loads(stored) == [
-            {
-                "name": "BDSESSION",
-                "value": "sample-cookie-value",
-                "domain": ".boursedirect.fr",
-                "path": "/",
-                "secure": False,
-                "expires": None,
-            }
-        ]
-        assert "password123" not in stored
-
-    @pytest.mark.asyncio
     async def test_login_does_not_authenticate_on_explicit_failure(self):
         client = BourseDirectClient()
         client.session.cookies.set(
@@ -226,50 +192,6 @@ class TestLogin:
 
         assert not client.authenticated
         set_password.assert_not_called()
-
-    @pytest.mark.asyncio
-    async def test_login_fails_if_bdsession_cookie_cannot_be_saved(self):
-        client = BourseDirectClient()
-        response = mock_response({"status": "ok"})
-
-        with patch("asyncio.sleep", new_callable=AsyncMock):
-            with patch.object(
-                client.session, "get", new_callable=AsyncMock, return_value=mock_response("")
-            ):
-                with patch.object(
-                    client.session, "post", new_callable=AsyncMock, return_value=response
-                ):
-                    with patch.object(keyring, "set_password") as set_password:
-                        with pytest.raises(SessionPersistenceError, match="BDSESSION"):
-                            await client.login("user@test.com", "password")
-
-        assert not client.authenticated
-        set_password.assert_not_called()
-
-    @pytest.mark.asyncio
-    async def test_login_reports_keyring_storage_failure(self):
-        client = BourseDirectClient()
-        client.session.cookies.set(
-            "BDSESSION", "sample-session-cookie", domain=".boursedirect.fr", path="/"
-        )
-        response = mock_response({"status": "ok"})
-
-        with patch("asyncio.sleep", new_callable=AsyncMock):
-            with patch.object(
-                client.session, "get", new_callable=AsyncMock, return_value=mock_response("")
-            ):
-                with patch.object(
-                    client.session, "post", new_callable=AsyncMock, return_value=response
-                ):
-                    with patch.object(
-                        keyring,
-                        "set_password",
-                        side_effect=keyring.errors.KeyringError("backend unavailable"),
-                    ):
-                        with pytest.raises(SessionPersistenceError, match="system keyring"):
-                            await client.login("user@test.com", "password")
-
-        assert not client.authenticated
 
 
 class TestLoginWith2FA:
@@ -381,9 +303,6 @@ class TestLoginWith2FA:
         }
         assert mock_get.call_count == 3
         assert client.authenticated
-        set_password.assert_called_once()
-        saved_cookies = json.loads(set_password.call_args.args[2])
-        assert any(cookie["name"] == "BDSESSION" for cookie in saved_cookies)
 
     @pytest.mark.asyncio
     async def test_login_with_sms_2fa_sends_and_validates_otp_before_final_login(self):
@@ -532,129 +451,49 @@ class TestLoginWith2FA:
                             "user@test.com", "password", "123456"
                         )
 
-        set_password.assert_called_once()
+        assert client.authenticated
+        assert client.session_token == client.export_session()
 
 
 class TestSessionManagement:
-    """Test session management."""
+    """Test application-owned session management."""
 
-    @pytest.mark.asyncio
-    async def test_restore_session_loads_cookies_from_keyring(self):
+    def test_export_and_restore_session_cookies(self):
         client = BourseDirectClient()
-
-        serialized_cookies = json.dumps(
-            [
-                {
-                    "name": "BDSESSION",
-                    "value": "sample-cookie-value",
-                    "domain": ".boursedirect.fr",
-                    "path": "/",
-                    "secure": True,
-                    "expires": None,
-                }
-            ]
-        )
-        with patch.object(
-            keyring, "get_password", return_value=serialized_cookies
-        ) as get_password:
-            restored = await client.restore_session(" user@test.com ")
-
-        assert restored
-        assert client.authenticated
-        get_password.assert_called_once_with("boursedirect-api:boursedirect", "user@test.com")
-        cookie = next(
-            cookie
-            for cookie in client.session.cookies.jar
-            if cookie.name == "BDSESSION"
-        )
-        assert cookie.value == "sample-cookie-value"
-        assert cookie.secure
-        assert client.session.cookies.get("branding") == "boursedirect"
-
-    @pytest.mark.asyncio
-    async def test_restore_session_returns_false_when_no_saved_session(self):
-        client = BourseDirectClient()
-
-        with patch.object(keyring, "get_password", return_value=None):
-            restored = await client.restore_session("user@test.com")
-
-        assert not restored
-        assert not client.authenticated
-
-    @pytest.mark.asyncio
-    async def test_keyring_transformer_seals_and_unseals_values(self):
-        client = BourseDirectClient()
-        client.set_keyring_transformer(
-            encrypt=lambda value: f"sealed:{value}",
-            decrypt=lambda value: value.removeprefix("sealed:"),
-        )
-
-        serialized_cookies = json.dumps(
-            [
-                {
-                    "name": "BDSESSION",
-                    "value": "sample-cookie-value",
-                    "domain": ".boursedirect.fr",
-                    "path": "/",
-                    "secure": True,
-                    "expires": None,
-                }
-            ]
-        )
-        with patch.object(
-            keyring, "get_password", return_value=f"sealed:{serialized_cookies}"
-        ):
-            restored = await client.restore_session("user@test.com")
-
-        assert restored
-        cookie = next(
-            cookie
-            for cookie in client.session.cookies.jar
-            if cookie.name == "BDSESSION"
-        )
-        assert cookie.value == "sample-cookie-value"
-
-    @pytest.mark.asyncio
-    async def test_save_session_uses_keyring_transformer(self):
-        client = BourseDirectClient()
-        client._username = "user@test.com"
         client.session.cookies.set(
-            "BDSESSION", "sample-session-cookie", domain=".boursedirect.fr", path="/"
+            "BDSESSION",
+            "sample-cookie-value",
+            domain=".boursedirect.fr",
+            path="/",
         )
-        client.set_keyring_transformer(
-            encrypt=lambda value: f"sealed:{value}",
-            decrypt=lambda value: value.removeprefix("sealed:"),
+
+        restored = BourseDirectClient(session_token=client.export_session())
+
+        assert restored.authenticated
+        cookie = next(
+            cookie
+            for cookie in restored.session.cookies.jar
+            if cookie.name == "BDSESSION"
         )
+        assert cookie.value == "sample-cookie-value"
 
-        with patch.object(keyring, "set_password") as set_password:
-            await client._save_session()
-
-        stored = set_password.call_args.args[2]
-        assert stored.startswith("sealed:")
-        # The transformer received the serialized cookies and wrapped them.
-        assert json.loads(stored.removeprefix("sealed:"))[0]["name"] == "BDSESSION"
-
-    @pytest.mark.asyncio
-    async def test_restore_session_rejects_untrusted_cookie_domain(self):
+    def test_set_session_rejects_untrusted_cookie_domain(self):
         client = BourseDirectClient()
-        stored_cookie = json.dumps(
-            [
-                {
+
+        with pytest.raises(BourseDirectDataError, match="Stored session data is invalid"):
+            client.set_session(
+                [{
                     "name": "session",
                     "value": "sample-cookie-value",
                     "domain": "evilboursedirect.fr",
                     "path": "/",
                     "secure": True,
                     "expires": None,
-                }
-            ]
-        )
-
-        with patch.object(keyring, "get_password", return_value=stored_cookie):
-            with pytest.raises(BourseDirectDataError, match="Stored session data is invalid"):
-                await client.restore_session("user@test.com")
+                }]
+            )
 
         assert not client.authenticated
+
 
     @pytest.mark.asyncio
     async def test_logout_clears_cookies(self):
@@ -670,15 +509,10 @@ class TestSessionManagement:
                 new_callable=AsyncMock,
                 return_value=mock_response({}),
             ):
-                with patch.object(keyring, "get_password", return_value="stored"):
-                    with patch.object(keyring, "delete_password") as delete_password:
-                        await client.logout()
+                await client.logout()
 
         assert not client.authenticated
         assert len(client.session.cookies) == 0
-        delete_password.assert_called_once_with(
-            "boursedirect-api:boursedirect", "user@test.com"
-        )
 
     @pytest.mark.asyncio
     async def test_logout_surfaces_request_error_and_clears_local_session(self):
@@ -1344,7 +1178,7 @@ class TestCapabilities:
         assert TwoFactorMethod.TOTP in caps.two_factor_methods
         assert TwoFactorMethod.SMS in caps.two_factor_methods
         assert TwoFactorMethod.EMAIL in caps.two_factor_methods
-        assert caps.session_persistence is True
+        assert caps.session_persistence is False
         assert caps.multiple_accounts is True
         assert caps.positions is True
         # Delivered by the portfolio Socket.IO service (order.snapshot events).
