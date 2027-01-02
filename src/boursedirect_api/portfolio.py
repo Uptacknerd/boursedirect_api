@@ -169,6 +169,15 @@ class Position:
 
 
 @dataclass
+class PortfolioSnapshot:
+    """One portfolio snapshot collected over a single WebSocket session."""
+
+    positions: list["Position"]
+    orders: list["Order"]
+    balance: "Balance | None"
+
+
+@dataclass
 class Balance:
     """Cash and portfolio valuations of a portfolio.
 
@@ -766,6 +775,80 @@ class PortfolioMixin(ClientCore):
             last_event = asyncio.get_running_loop().time()
         return list(positions.values())
 
+    async def collect_portfolio_snapshot(
+        self,
+        portfolio_id: str,
+        *,
+        settle_seconds: float = 5.0,
+        max_seconds: float = 20.0,
+        from_date: datetime.date | str | None = None,
+        to_date: datetime.date | str | None = None,
+    ) -> PortfolioSnapshot:
+        """Collect positions, orders and balance over one WebSocket session."""
+
+        start = _as_date(from_date)
+        end = _as_date(to_date)
+        filtering = start is not None or end is not None
+        positions: dict[str, Position] = {}
+        orders: dict[str, Order] = {}
+        balance: Balance | None = None
+        last_event = asyncio.get_running_loop().time()
+
+        stream = self._socket_session(portfolio_id, max_seconds=max_seconds)
+        try:
+            while True:
+                remaining = settle_seconds - (
+                    asyncio.get_running_loop().time() - last_event
+                )
+                if settle_seconds and remaining <= 0:
+                    break
+                try:
+                    name, payload = await asyncio.wait_for(
+                        anext(stream),
+                        timeout=remaining if settle_seconds else max_seconds,
+                    )
+                except StopAsyncIteration:
+                    break
+                except TimeoutError:
+                    break
+
+                if name == "authorized":
+                    last_event = asyncio.get_running_loop().time()
+                    continue
+                if name in ("position.snapshot", "position.update"):
+                    if isinstance(payload, dict):
+                        position = self._parse_position(payload)
+                        if position is not None:
+                            positions[position.instrument_id or position.isin or ""] = position
+                elif name == "position.destroy":
+                    if isinstance(payload, dict):
+                        key = payload.get("key")
+                        if isinstance(key, str):
+                            positions.pop(key, None)
+                elif name in ("order.snapshot", "order.update"):
+                    if isinstance(payload, dict):
+                        order = self._parse_order(payload)
+                        if order is not None:
+                            if filtering:
+                                order = _filter_order_by_date(order, start, end)
+                            if order is not None:
+                                orders[order.uuid] = order
+                elif name in ("balance.snapshot", "balance.update"):
+                    if isinstance(payload, dict):
+                        parsed = self._parse_balance(payload)
+                        if parsed is not None:
+                            balance = parsed
+
+                last_event = asyncio.get_running_loop().time()
+        finally:
+            await stream.aclose()
+
+        return PortfolioSnapshot(
+            positions=list(positions.values()),
+            orders=list(orders.values()),
+            balance=balance,
+        )
+
     async def get_balance(
         self,
         portfolio_id: str,
@@ -786,34 +869,36 @@ class PortfolioMixin(ClientCore):
         """
         balance: Balance | None = None
         authorized = False
+        stream = self._socket_session(portfolio_id, max_seconds=max_seconds)
         last_event = asyncio.get_running_loop().time()
-        async for name, payload in self._socket_session(
-            portfolio_id, max_seconds=max_seconds
-        ):
-            if name == "authorized":
-                authorized = True
-                last_event = asyncio.get_running_loop().time()
-                continue
-            if not authorized:
-                continue
-            if name in ("balance.snapshot", "balance.update"):
-                if not isinstance(payload, dict):
-                    continue
-                parsed = self._parse_balance(payload)
-                if parsed is None:
-                    continue
-                balance = parsed
-                last_event = asyncio.get_running_loop().time()
-                if (
-                    settle_seconds
-                    and asyncio.get_running_loop().time() - last_event
-                    >= settle_seconds
-                ):
+        try:
+            while True:
+                remaining = settle_seconds - (
+                    asyncio.get_running_loop().time() - last_event
+                )
+                if settle_seconds and remaining <= 0:
                     break
-                continue
-            # Any other event (order/position updates) keeps the
-            # connection alive but carries no balance data.
-            last_event = asyncio.get_running_loop().time()
+                try:
+                    name, payload = await asyncio.wait_for(
+                        anext(stream),
+                        timeout=remaining if settle_seconds else max_seconds,
+                    )
+                except StopAsyncIteration:
+                    break
+                except TimeoutError:
+                    break
+
+                if name == "authorized":
+                    authorized = True
+                elif authorized and name in ("balance.snapshot", "balance.update"):
+                    if isinstance(payload, dict):
+                        parsed = self._parse_balance(payload)
+                        if parsed is not None:
+                            balance = parsed
+                last_event = asyncio.get_running_loop().time()
+        finally:
+            await stream.aclose()
+
         return balance
 
     async def get_cash(self, portfolio_id: str) -> list[CashBalance]:

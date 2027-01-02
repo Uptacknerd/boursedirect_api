@@ -1139,6 +1139,52 @@ class TestGetBalance:
         assert cash == []
 
     @pytest.mark.asyncio
+    async def test_collect_portfolio_snapshot_uses_one_socket_session(self):
+        client = BourseDirectClient()
+        position_payload = {
+            "key": "FR0000120073-XPAR-EUR",
+            "portfolio": "508TI00083376340EUR",
+            "share": {
+                "name": "BNP",
+                "isin": "FR0000120073",
+                "ticker": "BNP",
+                "currency": "EUR",
+                "mic": "XPAR",
+            },
+            "quantity": {"number": 2},
+            "valuation": 84,
+        }
+        order_payload = {
+            "uuid": "order-1",
+            "portfolio": "508TI00083376340EUR",
+            "side": "buy",
+            "type": "limit",
+            "status": "market.filled",
+            "share": {"name": "BNP", "isin": "FR0000120073", "currency": "EUR"},
+            "quantity": {"ask": 2, "left": 0, "trade": 2},
+            "price": {"limit": 42},
+            "trades": [{"date": "2026-03-04T10:30:00", "quantity": 2, "price": 42}],
+        }
+
+        async def events(*_args, **_kwargs):
+            yield "authorized", {"portfolios": []}
+            yield "position.snapshot", position_payload
+            yield "order.snapshot", order_payload
+            yield "balance.snapshot", self._balance_payload
+
+        with patch.object(client, "_socket_session", side_effect=events):
+            snapshot = await client.collect_portfolio_snapshot(
+                "508TI00083376340EUR",
+                settle_seconds=0,
+                max_seconds=5,
+            )
+
+        assert len(snapshot.positions) == 1
+        assert len(snapshot.orders) == 1
+        assert snapshot.balance is not None
+        assert snapshot.balance.cash_valuation == 1832.26
+
+    @pytest.mark.asyncio
     async def test_get_balance_returns_none_when_no_event(self):
         client = BourseDirectClient()
         authorized = self._event("authorized", {"portfolios": []})

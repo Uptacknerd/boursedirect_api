@@ -6,6 +6,7 @@ from .client import (
     Order,
     Portfolio,
     Position,
+    PortfolioSnapshot,
     Trade,
 )
 from .exceptions import (
@@ -28,6 +29,7 @@ __all__ = [
     "BourseDirectStateError",
     "Order",
     "Portfolio",
+    "PortfolioSnapshot",
     "Position",
     "SessionPersistenceError",
     "Trade",

@@ -4,7 +4,15 @@ from connectors_contract import Capabilities, TwoFactorMethod
 
 from .account_history import AccountHistoryMixin
 from .authentication import AuthenticationMixin
-from .portfolio import Balance, Order, Portfolio, PortfolioMixin, Position, Trade
+from .portfolio import (
+    Balance,
+    Order,
+    Portfolio,
+    PortfolioMixin,
+    PortfolioSnapshot,
+    Position,
+    Trade,
+)
 from .sessions import SessionManagementMixin
 
 __all__ = [
@@ -12,6 +20,7 @@ __all__ = [
     "BourseDirectClient",
     "Order",
     "Portfolio",
+    "PortfolioSnapshot",
     "Position",
     "Trade",
 ]
