@@ -1,6 +1,10 @@
 from datetime import date
 from decimal import Decimal
+from unittest.mock import AsyncMock, MagicMock
 
+import pytest
+
+from boursedirect_api import BourseDirectClient
 from boursedirect_api.account_history import (
     AccountHistoryKind,
     parse_account_history_html,
@@ -118,12 +122,6 @@ def test_parse_account_history_generates_stable_unique_ids_for_duplicates():
     ids = [movement.broker_movement_id for movement in first]
     assert ids == [movement.broker_movement_id for movement in second]
     assert len(ids) == len(set(ids))
-
-from unittest.mock import AsyncMock, MagicMock
-
-import pytest
-
-from boursedirect_api import BourseDirectClient
 
 
 @pytest.mark.asyncio

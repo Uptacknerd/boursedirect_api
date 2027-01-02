@@ -10,7 +10,6 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from enum import Enum
 from html.parser import HTMLParser
-from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 
