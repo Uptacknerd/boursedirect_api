@@ -359,12 +359,12 @@ without any new event, bounded by `max_seconds` (default 60); pass
 
 ```python
 # One-shot snapshot: collects position events until the server goes quiet.
-positions = await client.list_positions("508TI00083376340EUR")
+positions = await client.list_positions("508TI00012345678EUR")
 for position in positions:
     print(position.isin, position.ticker, position.quantity, position.valuation)
 
 # Streaming: yields each position.snapshot/position.update event as it arrives.
-async for position in client.stream_positions("508TI00083376340EUR"):
+async for position in client.stream_positions("508TI00012345678EUR"):
     ...
 ```
 
@@ -390,7 +390,7 @@ object (real sample):
 ```json
 {
   "type": "cash",
-  "portfolio": "508TI00083376340EUR",
+  "portfolio": "508TI00012345678EUR",
   "share": {
     "isin": "FR0014004L86",
     "name": "Dassault Aviation",
@@ -432,7 +432,7 @@ account (portfolio id containing `508TI980`) are ignored.
 ### Balance
 
 ```python
-balance = await client.get_balance("508TI00085580824EUR")
+balance = await client.get_balance("508TI00087654321EUR")
 if balance is not None:
     print(balance.cash_valuation, balance.total, balance.buying_power_cash)
 ```
@@ -450,7 +450,7 @@ Each `balance.snapshot`/`balance.update` event carries a balance object
 
 ```json
 {
-  "portfolio": "508TI00085580824EUR",
+  "portfolio": "508TI00087654321EUR",
   "date": {
     "current": "21/12",
     "current_date": "2026-12-21T17:03:02.537+01:00",
@@ -475,7 +475,7 @@ so the contract capability is enabled for this aggregate EUR representation.
 ### Account History (Cash Movements)
 
 ```python
-movements = await client.get_cash_movements("508TI00083376340EUR")
+movements = await client.get_cash_movements("508TI00012345678EUR")
 for movement in movements:
     print(movement.operation_date, movement.operation, movement.amount)
 ```

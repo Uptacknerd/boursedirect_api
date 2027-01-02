@@ -782,7 +782,7 @@ class TestListPositions:
 
     _position_payload = {
         "type": "cash",
-        "portfolio": "508TI00083376340EUR",
+        "portfolio": "508TI00012345678EUR",
         "share": {
             "isin": "FR0014004L86",
             "name": "Dassault Aviation",
@@ -854,7 +854,7 @@ class TestListPositions:
         with patch("boursedirect_api.portfolio.connect") as mock_connect:
             mock_connect.return_value = socket
             positions = await client.list_positions(
-                "508TI00083376340EUR", settle_seconds=0.0, max_seconds=5
+                "508TI00012345678EUR", settle_seconds=0.0, max_seconds=5
             )
 
         assert len(positions) == 1
@@ -872,7 +872,7 @@ class TestListPositions:
         assert pos.weight == 6.07
         # New contract fields.
         assert pos.isin == "FR0014004L86"
-        assert pos.portfolio == "508TI00083376340EUR"
+        assert pos.portfolio == "508TI00012345678EUR"
         assert pos.instrument_id == "FR0014004L86-XPAR-EUR-cash"
         assert pos.ownership == "holder"
         # subscribe.all emitted right after authorization.
@@ -894,7 +894,7 @@ class TestListPositions:
         with patch("boursedirect_api.portfolio.connect") as mock_connect:
             mock_connect.return_value = socket
             positions = await client.list_positions(
-                "508TI00083376340EUR", settle_seconds=0.0, max_seconds=5
+                "508TI00012345678EUR", settle_seconds=0.0, max_seconds=5
             )
 
         assert len(positions) == 1
@@ -922,7 +922,7 @@ class TestListPositions:
         with patch("boursedirect_api.portfolio.connect") as mock_connect:
             mock_connect.return_value = socket
             positions = await client.list_positions(
-                "508TI00083376340EUR", settle_seconds=0.0, max_seconds=5
+                "508TI00012345678EUR", settle_seconds=0.0, max_seconds=5
             )
 
         assert len(positions) == 1
@@ -939,7 +939,7 @@ class TestListPositions:
         with patch("boursedirect_api.portfolio.connect") as mock_connect:
             mock_connect.return_value = socket
             positions = await client.list_positions(
-                "508TI00083376340EUR", settle_seconds=0.0, max_seconds=5
+                "508TI00012345678EUR", settle_seconds=0.0, max_seconds=5
             )
 
         assert positions == []
@@ -955,7 +955,7 @@ class TestListPositions:
         with patch("boursedirect_api.portfolio.connect") as mock_connect:
             mock_connect.return_value = socket
             positions = await client.list_positions(
-                "508TI00083376340EUR", settle_seconds=0.0, max_seconds=5
+                "508TI00012345678EUR", settle_seconds=0.0, max_seconds=5
             )
 
         # settle_seconds=0 stops right after the first event.
@@ -970,7 +970,7 @@ class TestListPositions:
             mock_connect.return_value = socket
             with pytest.raises(BourseDirectDataError):
                 await client.list_positions(
-                    "508TI00083376340EUR", settle_seconds=0.0, max_seconds=5
+                    "508TI00012345678EUR", settle_seconds=0.0, max_seconds=5
                 )
 
     @pytest.mark.asyncio
@@ -985,7 +985,7 @@ class TestListPositions:
             positions = [
                 pos
                 async for pos in client.stream_positions(
-                    "508TI00083376340EUR", settle_seconds=0.0, max_seconds=5
+                    "508TI00012345678EUR", settle_seconds=0.0, max_seconds=5
                 )
             ]
 
@@ -1021,7 +1021,7 @@ class TestGetBalance:
     """Test the balance.snapshot/balance.update WebSocket parser."""
 
     _balance_payload = {
-        "portfolio": "508TI00085580824EUR",
+        "portfolio": "508TI00087654321EUR",
         "date": {
             "current": "21/12",
             "current_date": "2026-12-21T17:03:02.537+01:00",
@@ -1073,11 +1073,11 @@ class TestGetBalance:
         with patch("boursedirect_api.portfolio.connect") as mock_connect:
             mock_connect.return_value = socket
             balance = await client.get_balance(
-                "508TI00085580824EUR", settle_seconds=0.0, max_seconds=5
+                "508TI00087654321EUR", settle_seconds=0.0, max_seconds=5
             )
 
         assert balance is not None
-        assert balance.portfolio == "508TI00085580824EUR"
+        assert balance.portfolio == "508TI00087654321EUR"
         assert balance.cash_valuation == 1832.26
         assert balance.portfolio_valuation == 0.0
         assert balance.total == 1832.26
@@ -1106,7 +1106,7 @@ class TestGetBalance:
         with patch("boursedirect_api.portfolio.connect") as mock_connect:
             mock_connect.return_value = socket
             balance = await client.get_balance(
-                "508TI00085580824EUR", settle_seconds=0.0, max_seconds=5
+                "508TI00087654321EUR", settle_seconds=0.0, max_seconds=5
             )
 
         assert balance.cash_valuation == 2000.0
@@ -1121,7 +1121,7 @@ class TestGetBalance:
         )
 
         with patch.object(client, "get_balance", AsyncMock(return_value=balance)):
-            cash = await client.get_cash("508TI00085580824EUR")
+            cash = await client.get_cash("508TI00087654321EUR")
 
         assert len(cash) == 1
         assert cash[0].currency == "EUR"
@@ -1134,7 +1134,7 @@ class TestGetBalance:
         client = BourseDirectClient()
 
         with patch.object(client, "get_balance", AsyncMock(return_value=None)):
-            cash = await client.get_cash("508TI00085580824EUR")
+            cash = await client.get_cash("508TI00087654321EUR")
 
         assert cash == []
 
@@ -1143,7 +1143,7 @@ class TestGetBalance:
         client = BourseDirectClient()
         position_payload = {
             "key": "FR0000120073-XPAR-EUR",
-            "portfolio": "508TI00083376340EUR",
+            "portfolio": "508TI00012345678EUR",
             "share": {
                 "name": "BNP",
                 "isin": "FR0000120073",
@@ -1156,7 +1156,7 @@ class TestGetBalance:
         }
         order_payload = {
             "uuid": "order-1",
-            "portfolio": "508TI00083376340EUR",
+            "portfolio": "508TI00012345678EUR",
             "side": "buy",
             "type": "limit",
             "status": "market.filled",
@@ -1174,7 +1174,7 @@ class TestGetBalance:
 
         with patch.object(client, "_socket_session", side_effect=events):
             snapshot = await client.collect_portfolio_snapshot(
-                "508TI00083376340EUR",
+                "508TI00012345678EUR",
                 settle_seconds=0,
                 max_seconds=5,
             )
@@ -1193,7 +1193,7 @@ class TestGetBalance:
         with patch("boursedirect_api.portfolio.connect") as mock_connect:
             mock_connect.return_value = socket
             balance = await client.get_balance(
-                "508TI00085580824EUR", settle_seconds=0.0, max_seconds=5
+                "508TI00087654321EUR", settle_seconds=0.0, max_seconds=5
             )
 
         assert balance is None
@@ -1207,14 +1207,14 @@ class TestGetBalance:
             mock_connect.return_value = socket
             with pytest.raises(BourseDirectDataError):
                 await client.get_balance(
-                    "508TI00085580824EUR", settle_seconds=0.0, max_seconds=5
+                    "508TI00087654321EUR", settle_seconds=0.0, max_seconds=5
                 )
 
     def test_balance_dataclass(self):
         from boursedirect_api.client import Balance
 
         b = Balance(
-            portfolio="508TI00085580824EUR",
+            portfolio="508TI00087654321EUR",
             cash_valuation=1832.26,
             portfolio_valuation=0.0,
             total=1832.26,
@@ -1223,7 +1223,7 @@ class TestGetBalance:
             date_current="21/12",
             date_last="18/12",
         )
-        assert b.portfolio == "508TI00085580824EUR"
+        assert b.portfolio == "508TI00087654321EUR"
         assert b.cash_valuation == 1832.26
         assert b.total == 1832.26
 
