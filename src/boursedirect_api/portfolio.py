@@ -9,6 +9,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, AsyncIterator
 
 import httpx
+from connectors_contract import CashBalance
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, WebSocketException
 
@@ -780,9 +781,8 @@ class PortfolioMixin(ClientCore):
         the last one (``balance.update`` supersedes ``balance.snapshot``),
         or ``None`` when the server pushed no balance event.
 
-        Note: this reports the aggregate valuations of the account. The
-        ``cash`` capability stays ``False`` because a per-currency cash
-        breakdown endpoint has not been verified yet.
+        Note: this reports the aggregate EUR valuations of the account.
+        Use :meth:`get_cash` for the contract-compatible representation.
         """
         balance: Balance | None = None
         authorized = False
@@ -815,6 +815,29 @@ class PortfolioMixin(ClientCore):
             # connection alive but carries no balance data.
             last_event = asyncio.get_running_loop().time()
         return balance
+
+    async def get_cash(self, portfolio_id: str) -> list[CashBalance]:
+        """Return the aggregate Bourse Direct cash balance as EUR.
+
+        Bourse Direct reports a single portfolio-wide cash valuation over
+        the balance WebSocket event. The amounts are expressed in EUR.
+        """
+
+        balance = await self.get_balance(portfolio_id)
+        if balance is None:
+            return []
+        available = balance.buying_power_cash
+        total = balance.cash_valuation
+        if available is None and total is None:
+            return []
+        return [
+            CashBalance(
+                currency="EUR",
+                available=available if available is not None else total,
+                unsettled=None,
+                total=total,
+            )
+        ]
 
     @staticmethod
     def _parse_position(payload: dict[str, Any]) -> Position | None:

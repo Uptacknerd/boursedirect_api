@@ -466,10 +466,37 @@ Each `balance.snapshot`/`balance.update` event carries a balance object
 }
 ```
 
-**Note on the `cash` capability**: `get_balance()` reports the aggregate
-account valuations only. The `cash` capability stays `False` because a
-per-currency cash breakdown endpoint has not been verified yet; the
-`balance.snapshot` payload does not expose cash per currency.
+**Cash capability**: `get_balance()` reports the aggregate account valuation.
+`get_cash()` maps that balance to one `EUR` `CashBalance`: `available` comes
+from `buying_power.cash`, `total` comes from `cash_valuation`, and
+`unsettled` is `None`. Bourse Direct does not expose a per-currency breakdown,
+so the contract capability is enabled for this aggregate EUR representation.
+
+### Account History (Cash Movements)
+
+```python
+movements = await client.get_cash_movements("508TI00083376340EUR")
+for movement in movements:
+    print(movement.operation_date, movement.operation, movement.amount)
+```
+
+`get_cash_movements()` reads the authenticated legacy HTML page
+`/priv/new/historique-de-compte.php?ong=3&nc=<account>` rather than the
+portfolio WebSocket. The page exposes the broker-visible history window,
+currently expected to cover roughly the last 23 months. It parses the
+operation date, assignment date, label, operation, quantity, price and net
+amount. Trading rows are identified separately through
+`AccountHistoryKind.TRADE`; callers can exclude them from a cash ledger.
+
+The parser is tolerant of malformed legacy markup and skips rows whose two
+required dates cannot be parsed. Identifiers are deterministic hashes over
+all visible fields plus an occurrence index, so duplicate rows remain distinct
+without relying on a broker-provided reference.
+
+`get_cash_movements()` is an account-history operation, distinct from
+`get_cash()`. The capability applies to the aggregate EUR balance supplied
+by `get_cash()`; the HTML history page supplies operations but not a
+per-currency balance.
 
 #### Redux Account Object
 

@@ -18,11 +18,14 @@
 
 - [x] Implement portfolio listing from account-card HTML (account number, type, holder label, and asset count)
 - [x] Add CLI command to list portfolios
-- [ ] Add per-currency cash breakdown endpoint (aggregate `get_balance()` exists via
-  `balance.snapshot`/`balance.update` events, but the `cash` capability stays `False`
-  until a stable per-currency endpoint is verified; then expose it as the contract's
-  `get_cash()`)
+- [x] Add aggregate EUR cash support through `get_cash()` using
+  `balance.snapshot`/`balance.update` events
+- [ ] Add a per-currency cash breakdown endpoint when a stable multi-currency
+  source is verified
 - [x] Add holdings/positions endpoint (`list_positions` / `stream_positions` in `portfolio.py`)
+- [x] Add account-history operation extraction from the authenticated
+  `historique-de-compte.php` HTML page (broker-visible window, approximately
+  the latest 23 months)
 - [x] Add transaction history endpoint (order.snapshot/order.update events over the portfolio WebSocket)
 - [ ] Implement `get_portfolio_value()` (contract method; `portfolio_value_history`
   capability currently `False`)

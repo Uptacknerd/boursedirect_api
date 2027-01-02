@@ -2,6 +2,7 @@
 
 from connectors_contract import Capabilities, TwoFactorMethod
 
+from .account_history import AccountHistoryMixin
 from .authentication import AuthenticationMixin
 from .portfolio import Balance, Order, Portfolio, PortfolioMixin, Position, Trade
 from .sessions import SessionManagementMixin
@@ -17,7 +18,7 @@ __all__ = [
 
 
 class BourseDirectClient(
-    AuthenticationMixin, SessionManagementMixin, PortfolioMixin
+    AuthenticationMixin, SessionManagementMixin, AccountHistoryMixin, PortfolioMixin
 ):
     """Async client for the Bourse Direct API.
 
@@ -36,7 +37,8 @@ class BourseDirectClient(
 
         Transactions are delivered by the portfolio Socket.IO service
         (``order.snapshot``/``order.update`` events with per-execution
-        ``trades``). Cash is not yet verified against a stable endpoint.
+        ``trades``). Cash is exposed as the aggregate EUR balance carried
+        by ``balance.snapshot``/``balance.update``.
         """
         return Capabilities(
             two_factor=True,
@@ -53,7 +55,7 @@ class BourseDirectClient(
             # Socket.IO and "incremental" is implemented client-side by
             # filtering trades by date (from_date/to_date).
             transaction_sync_modes=("full", "incremental"),
-            cash=False,
+            cash=True,
             portfolio_value_history=False,
             fractional_positions=False,
             currency_decimal_places=2,

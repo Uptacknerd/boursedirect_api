@@ -1113,6 +1113,32 @@ class TestGetBalance:
         assert balance.total == 2000.0
 
     @pytest.mark.asyncio
+    async def test_get_cash_returns_single_eur_balance(self):
+        client = BourseDirectClient()
+        balance = MagicMock(
+            cash_valuation=1832.26,
+            buying_power_cash=1800.0,
+        )
+
+        with patch.object(client, "get_balance", AsyncMock(return_value=balance)):
+            cash = await client.get_cash("508TI00085580824EUR")
+
+        assert len(cash) == 1
+        assert cash[0].currency == "EUR"
+        assert cash[0].available == 1800.0
+        assert cash[0].total == 1832.26
+        assert cash[0].unsettled is None
+
+    @pytest.mark.asyncio
+    async def test_get_cash_returns_empty_when_balance_is_missing(self):
+        client = BourseDirectClient()
+
+        with patch.object(client, "get_balance", AsyncMock(return_value=None)):
+            cash = await client.get_cash("508TI00085580824EUR")
+
+        assert cash == []
+
+    @pytest.mark.asyncio
     async def test_get_balance_returns_none_when_no_event(self):
         client = BourseDirectClient()
         authorized = self._event("authorized", {"portfolios": []})
@@ -1182,8 +1208,7 @@ class TestCapabilities:
         # Both sync modes are achievable: BD pushes the full history and
         # incremental filtering is done client-side by trade date.
         assert caps.transaction_sync_modes == ("full", "incremental")
-        # Not yet verified against a stable endpoint (see TODO.md).
-        assert caps.cash is False
+        assert caps.cash is True
         assert caps.portfolio_value_history is False
 
     def test_capabilities_frozen(self):

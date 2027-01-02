@@ -161,6 +161,10 @@ async with BourseDirectClient() as client:
     balance = await client.get_balance("508TI00085580824EUR")
     if balance is not None:
         print(balance.cash_valuation, balance.total)
+
+    movements = await client.get_cash_movements("508TI00083376340EUR")
+    for movement in movements:
+        print(movement.operation_date, movement.operation, movement.amount)
 ```
 
 `list_positions()` collects the `position.snapshot`/`position.update` events
@@ -168,9 +172,10 @@ over the same portfolio WebSocket (the previous HTML scraping of the
 portfolio page has been removed); `position.destroy` events remove
 positions. For live monitoring, use the `stream_positions()` async generator.
 `get_balance()` returns the last `balance.snapshot`/`balance.update` event as
-a `Balance` (aggregate cash/portfolio valuations; the `cash` capability stays
-`False` until a per-currency cash endpoint is verified). See `API.md` for the
-full payload samples.
+a `Balance`. `get_cash()` maps its aggregate EUR valuation to one
+`CashBalance`; `get_cash_movements()` reads the authenticated server-rendered
+account history page, whose visible window is expected to cover roughly the
+last 23 months. See `API.md` for the full payload samples and limitations.
 
 ### Custom Configuration
 
@@ -202,7 +207,7 @@ print(client.capabilities)
 #     multiple_accounts=True,      # PEA, CTO, ...
 #     positions=True,
 #     transactions=True,           # order.snapshot events over the portfolio WebSocket
-#     cash=False,                  # endpoint not yet verified
+#     cash=True,                   # aggregate EUR balance
 #     portfolio_value_history=False,
 #     transaction_sync_modes=("full", "incremental"),  # incremental filters trades client-side
 # )

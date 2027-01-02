@@ -1,5 +1,6 @@
 """Bourse Direct API client."""
 
+from .account_history import AccountHistoryKind, AccountHistoryMovement
 from .client import (
     BourseDirectClient,
     Order,
@@ -17,6 +18,8 @@ from .exceptions import (
 from .portfolio import Balance
 
 __all__ = [
+    "AccountHistoryKind",
+    "AccountHistoryMovement",
     "Balance",
     "BourseDirectAuthError",
     "BourseDirectClient",
